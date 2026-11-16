@@ -8,6 +8,7 @@ import ManagerReviewCenter from '@/components/ManagerReviewCenter'
 import AdminDocumentRepository from '@/components/AdminDocumentRepository'
 import { createClient } from '@/utils/supabase/client'
 import Link from 'next/link'
+import { useTheme } from '@/components/ThemeProvider'
 
 interface AdminDashboardClientProps {
   user: { id?: string; email?: string }
@@ -30,6 +31,7 @@ export default function AdminDashboardClient({
 }: AdminDashboardClientProps) {
   const router = useRouter()
   const supabase = createClient()
+  const { theme, toggleTheme } = useTheme()
 
   // 依身分決定預設呈現的分頁
   const [activeTab, setActiveTab] = useState<'global' | 'department' | 'personal' | 'users' | 'review'>(
@@ -97,6 +99,51 @@ export default function AdminDashboardClient({
           </div>
         </div>
         <div className="flex items-center gap-3 text-xs">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={toggleTheme}
+              suppressHydrationWarning
+              aria-label={`切換至${theme === 'light' ? '深色' : '淺色'}模式`}
+              title={theme === 'light' ? '切換至深色模式' : '切換至淺色模式'}
+              className={`theme-toggle-button ${theme === 'light' ? 'theme-toggle-light' : 'theme-toggle-dark'}`}
+            >
+              {theme === 'light' ? (
+                <svg
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  className="h-4 w-4"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"
+                  />
+                </svg>
+              ) : (
+                <svg
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  className="h-4 w-4"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+                  />
+                </svg>
+              )}
+            </button>
+          )}
           <span className="text-slate-400">{user.email}</span>
           {isAdmin ? (
             <button

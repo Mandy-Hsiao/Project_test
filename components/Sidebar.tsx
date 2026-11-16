@@ -130,10 +130,10 @@ export default function Sidebar({
                 <div
                   key={item.id}
                   onClick={() => onSelectHistory(item)}
-                  className={`group relative flex items-center justify-between rounded-lg px-2.5 py-2 text-xs cursor-pointer transition ${
+                  className={`history-item group relative flex items-center justify-between rounded-lg px-2.5 py-2 text-xs cursor-pointer transition ${
                     activeHistoryId === item.id
-                      ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30 font-medium'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      ? 'history-item-active bg-rose-900/10 text-rose-950 border border-rose-900/20 font-medium hover:bg-rose-900/15'
+                      : 'text-stone-700 hover:bg-stone-200/70 hover:text-stone-900'
                   }`}
                 >
                   {/* 若正在編輯此項目，顯示輸入框 */}
@@ -148,7 +148,7 @@ export default function Sidebar({
                           if (e.key === 'Enter') handleSaveRename(e, item.id)
                           if (e.key === 'Escape') handleCancelRename(e)
                         }}
-                        className="flex-1 bg-slate-950 border border-blue-500 rounded px-1.5 py-0.5 text-xs text-white outline-none"
+                        className="flex-1 bg-white border border-rose-900/30 rounded px-1.5 py-0.5 text-xs text-stone-900 outline-none dark:bg-slate-950 dark:border-blue-500 dark:text-white"
                       />
                       {/* 勾選儲存 */}
                       <button
@@ -162,7 +162,7 @@ export default function Sidebar({
                       <button
                         title="取消"
                         onClick={handleCancelRename}
-                        className="p-1 text-slate-400 hover:bg-slate-700 rounded"
+                        className="p-1 text-stone-600 hover:bg-stone-200 rounded dark:text-slate-400 dark:hover:bg-slate-700"
                       >
                         ✕
                       </button>
@@ -171,7 +171,7 @@ export default function Sidebar({
                     /* 正常顯示狀態 */
                     <>
                       <div className="flex items-center gap-1.5 truncate pr-14">
-                        <span className="text-slate-500">💬</span>
+                        <span className="text-stone-500">💬</span>
                         <span className="truncate">{item.question}</span>
                         {item.rating === 1 && (
                           <span className="text-[10px] text-emerald-400 shrink-0" title="已評分：滿意">
@@ -187,7 +187,7 @@ export default function Sidebar({
 
                       <div className="absolute right-2 flex items-center gap-1">
                         {/* 平常顯示建立時間 */}
-                        <span className="text-[10px] text-slate-500 group-hover:hidden">
+                        <span className="history-item-meta text-[10px] text-stone-600 group-hover:hidden">
                           {formatTime(item.created_at)}
                         </span>
 
@@ -196,7 +196,7 @@ export default function Sidebar({
                           <button
                             title="編輯名稱"
                             onClick={(e) => handleStartRename(e, item)}
-                            className="hidden group-hover:flex items-center justify-center p-1 rounded text-slate-400 hover:text-blue-400 hover:bg-blue-500/10 transition"
+                            className="history-item-action hidden group-hover:flex items-center justify-center p-1 rounded text-stone-600 hover:text-rose-900 hover:bg-rose-900/10 transition"
                           >
                             <svg
                               xmlns="http://www.w3.org/2000/svg"
@@ -220,7 +220,7 @@ export default function Sidebar({
                           <button
                             title="刪除此紀錄"
                             onClick={(e) => onDeleteHistory(e, item.id)}
-                            className="hidden group-hover:flex items-center justify-center p-1 rounded text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition"
+                            className="history-item-action hidden group-hover:flex items-center justify-center p-1 rounded text-stone-600 hover:text-red-800 hover:bg-red-500/10 transition"
                           >
                             <svg
                               xmlns="http://www.w3.org/2000/svg"

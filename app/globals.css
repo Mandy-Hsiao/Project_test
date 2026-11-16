@@ -240,6 +240,12 @@ html[data-theme='light'] aside .sidebar-action-badge {
   color: #987326 !important;
 }
 
+/* History items use warm, high-contrast states in the light sidebar. */
+html[data-theme='light'] aside .history-item-active .history-item-meta,
+html[data-theme='light'] aside .history-item-active .history-item-action {
+  color: #74143e !important;
+}
+
 /* Match the supplied dark sidebar reference: a uniform deep plum surface. */
 html[data-theme='dark'] aside.bg-slate-900 {
   background-color: #230a22 !important;
@@ -267,6 +273,26 @@ html[data-theme='dark'] aside .sidebar-action {
 html[data-theme='dark'] aside .sidebar-action:hover {
   background-color: #28182d !important;
   border-color: #7b5b2a !important;
+}
+
+html[data-theme='dark'] aside .history-item {
+  color: #d6c6d3;
+}
+
+html[data-theme='dark'] aside .history-item:hover {
+  background-color: #3a2038;
+  color: #ffffff;
+}
+
+html[data-theme='dark'] aside .history-item-active {
+  background-color: rgb(59 130 246 / 20%);
+  border-color: rgb(59 130 246 / 30%);
+  color: #93c5fd;
+}
+
+html[data-theme='dark'] aside .history-item-meta,
+html[data-theme='dark'] aside .history-item-action {
+  color: #b6a6b3;
 }
 
 html[data-theme='dark'] aside .sidebar-action-icon {

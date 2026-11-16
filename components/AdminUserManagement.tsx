@@ -106,14 +106,14 @@ export default function AdminUserManagement({
                     {/* 系統身分 */}
                     <td className="py-3 px-4">
                       <span
-                        className={`inline-block rounded px-2.5 py-1 text-xs font-medium border ${
+                        className={`inline-block rounded px-2.5 py-1 text-xs font-semibold border ${
                           member.role === 'admin'
-                            ? 'bg-purple-900/30 text-purple-300 border-purple-700'
+                            ? 'bg-purple-100 text-purple-900 border-purple-300 dark:bg-purple-900/30 dark:text-purple-300 dark:border-purple-700'
                             : member.role === 'manager'
-                              ? 'bg-blue-900/30 text-blue-300 border-blue-700'
+                              ? 'bg-blue-100 text-blue-900 border-blue-300 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-700'
                               : member.role === 'resigned'
-                                ? 'bg-red-900/30 text-red-300 border-red-700 font-bold'
-                                : 'bg-slate-800 text-slate-300 border-slate-700'
+                                ? 'bg-red-100 text-red-900 border-red-300 dark:bg-red-900/30 dark:text-red-300 dark:border-red-700'
+                                : 'bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                         }`}
                       >
                         {member.role === 'admin'
