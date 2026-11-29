@@ -48,6 +48,25 @@ export default function ChatDashboard({
   // 👈 新增：控制「員工 SOP 文件上傳彈窗」開關狀態
   const [isUploadOpen, setIsUploadOpen] = useState(false)
 
+  // 新增：控制左側側邊欄收合／展開（會記住上次的選擇）
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('sidebarOpen') === 'false') setIsSidebarOpen(false)
+    } catch {}
+  }, [])
+
+  const toggleSidebar = () => {
+    setIsSidebarOpen((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('sidebarOpen', String(next))
+      } catch {}
+      return next
+    })
+  }
+
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   // 自動捲動到最底部訊息
@@ -248,10 +267,12 @@ export default function ChatDashboard({
       ])
 
       // H. 新增：新討論串的第一輪結束後，呼叫 /api/title 讓 LLM 產生對話標題
-      //    （不阻塞畫面，回答已經先顯示；失敗時保留原本的「新對話」標題）
+      //    （不阻塞畫面，回答已經先顯示；若標題 API 失敗，改用問題前 15 個字當標題）
       if (isNewThread && currentThreadId) {
         const titleThreadId: string = currentThreadId
         void (async () => {
+          let newTitle = ''
+
           try {
             const titleRes = await fetch('/api/title', {
               method: 'POST',
@@ -263,37 +284,46 @@ export default function ChatDashboard({
                 ],
               }),
             })
-            if (!titleRes.ok) {
-              console.error('產生標題失敗:', titleRes.status)
-              return
-            }
 
-            const titleData = await titleRes.json()
-            const newTitle =
-              typeof titleData.title === 'string' ? titleData.title.trim() : ''
-            if (!newTitle) return
-
-            const { error: llmTitleError } = await supabase
-              .from('threads')
-              .update({ title: newTitle })
-              .eq('id', titleThreadId)
-
-            if (llmTitleError) {
-              console.error('更新討論串標題失敗:', llmTitleError.message)
-              return
-            }
-
-            // 同步更新左側討論串清單的標題
-            setThreads((prev) =>
-              prev.map((thread) =>
-                thread.id === titleThreadId
-                  ? { ...thread, question: newTitle }
-                  : thread
+            if (titleRes.ok) {
+              const titleData = await titleRes.json()
+              newTitle =
+                typeof titleData.title === 'string' ? titleData.title.trim() : ''
+            } else {
+              console.error(
+                '[標題] /api/title 失敗:',
+                titleRes.status,
+                await titleRes.text()
               )
-            )
+            }
           } catch (titleError) {
-            console.error('產生標題發生錯誤:', titleError)
+            console.error('[標題] 呼叫 /api/title 發生錯誤:', titleError)
           }
+
+          // 後備方案：標題 API 失敗或回傳空字串時，用問題前 15 個字
+          if (!newTitle) {
+            newTitle = questionText.replace(/\s+/g, ' ').trim().slice(0, 15)
+          }
+          if (!newTitle) return
+
+          const { error: llmTitleError } = await supabase
+            .from('threads')
+            .update({ title: newTitle })
+            .eq('id', titleThreadId)
+
+          if (llmTitleError) {
+            console.error('[標題] 更新 Supabase threads 失敗:', llmTitleError.message)
+            return
+          }
+
+          // 同步更新左側討論串清單的標題
+          setThreads((prev) =>
+            prev.map((thread) =>
+              thread.id === titleThreadId
+                ? { ...thread, question: newTitle }
+                : thread
+            )
+          )
         })()
       }
     } catch (error: any) {
@@ -366,6 +396,15 @@ export default function ChatDashboard({
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-900">
       {/* 左側討論串清單 */}
+      {/* 可收合的外層（新增） */}
+      <div
+        className={`flex shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out ${
+          isSidebarOpen ? 'w-72' : 'w-0'
+        }`}
+        aria-hidden={!isSidebarOpen}
+        inert={!isSidebarOpen}
+      >
+      <div className="flex w-72 shrink-0">
       <Sidebar
         userEmail={userEmail}
         employeeName={employeeName}
@@ -381,12 +420,33 @@ export default function ChatDashboard({
         onNewChat={handleNewChat}
         onOpenUploadModal={() => setIsUploadOpen(true)} // 👈 綁定開啟員工上傳 SOP 彈窗
       />
+      </div>
+      </div>
 
       {/* 右側主對話區 */}
       <main className="flex-1 flex flex-col bg-slate-50 overflow-hidden">
         {/* 頂部導航列 */}
         <header className="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between shadow-sm">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={isSidebarOpen ? '收起側邊欄' : '展開側邊欄'}
+              title={isSidebarOpen ? '收起側邊欄' : '展開側邊欄'}
+              className="mr-1 flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 active:scale-95"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path strokeLinecap="round" d="M9 4v16" />
+              </svg>
+            </button>
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span>兆豐SOP知識問答系統</span>
             {activeThreadId && (
