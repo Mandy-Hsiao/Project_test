@@ -246,6 +246,56 @@ export default function ChatDashboard({
           rating: null,
         },
       ])
+
+      // H. 新增：新討論串的第一輪結束後，呼叫 /api/title 讓 LLM 產生對話標題
+      //    （不阻塞畫面，回答已經先顯示；失敗時保留原本的「新對話」標題）
+      if (isNewThread && currentThreadId) {
+        const titleThreadId: string = currentThreadId
+        void (async () => {
+          try {
+            const titleRes = await fetch('/api/title', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                messages: [
+                  { role: 'user', content: questionText },
+                  { role: 'assistant', content: generatedAnswer },
+                ],
+              }),
+            })
+            if (!titleRes.ok) {
+              console.error('產生標題失敗:', titleRes.status)
+              return
+            }
+
+            const titleData = await titleRes.json()
+            const newTitle =
+              typeof titleData.title === 'string' ? titleData.title.trim() : ''
+            if (!newTitle) return
+
+            const { error: llmTitleError } = await supabase
+              .from('threads')
+              .update({ title: newTitle })
+              .eq('id', titleThreadId)
+
+            if (llmTitleError) {
+              console.error('更新討論串標題失敗:', llmTitleError.message)
+              return
+            }
+
+            // 同步更新左側討論串清單的標題
+            setThreads((prev) =>
+              prev.map((thread) =>
+                thread.id === titleThreadId
+                  ? { ...thread, question: newTitle }
+                  : thread
+              )
+            )
+          } catch (titleError) {
+            console.error('產生標題發生錯誤:', titleError)
+          }
+        })()
+      }
     } catch (error: any) {
       console.error('對話失敗:', error)
       setErrorMessage(error.message || '無法取得回答，請稍後再試。')
