@@ -189,7 +189,7 @@ export default function ChatDashboard({
       }))
       
       // E. 呼叫 /api/chat 取得 AI 回答
-      const res = await fetch('/api/chat', {
+      const res = await fetch('/api/judge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
