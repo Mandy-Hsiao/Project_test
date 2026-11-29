@@ -48,25 +48,6 @@ export default function ChatDashboard({
   // 👈 新增：控制「員工 SOP 文件上傳彈窗」開關狀態
   const [isUploadOpen, setIsUploadOpen] = useState(false)
 
-  // 新增：控制左側側邊欄收合／展開（會記住上次的選擇）
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
-
-  useEffect(() => {
-    try {
-      if (localStorage.getItem('sidebarOpen') === 'false') setIsSidebarOpen(false)
-    } catch {}
-  }, [])
-
-  const toggleSidebar = () => {
-    setIsSidebarOpen((prev) => {
-      const next = !prev
-      try {
-        localStorage.setItem('sidebarOpen', String(next))
-      } catch {}
-      return next
-    })
-  }
-
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   // 自動捲動到最底部訊息
@@ -384,15 +365,7 @@ export default function ChatDashboard({
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-900">
-      {/* 左側討論串清單（可收合：外層控制寬度動畫，內層固定寬度避免內容被擠壓） */}
-      <div
-        className={`flex shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out ${
-          isSidebarOpen ? 'w-72' : 'w-0'
-        }`}
-        aria-hidden={!isSidebarOpen}
-        inert={!isSidebarOpen}
-      >
-      <div className="flex w-72 shrink-0">
+      {/* 左側討論串清單 */}
       <Sidebar
         userEmail={userEmail}
         employeeName={employeeName}
@@ -408,33 +381,12 @@ export default function ChatDashboard({
         onNewChat={handleNewChat}
         onOpenUploadModal={() => setIsUploadOpen(true)} // 👈 綁定開啟員工上傳 SOP 彈窗
       />
-      </div>
-      </div>
 
       {/* 右側主對話區 */}
       <main className="flex-1 flex flex-col bg-slate-50 overflow-hidden">
         {/* 頂部導航列 */}
         <header className="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between shadow-sm">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              aria-label={isSidebarOpen ? '收起側邊欄' : '展開側邊欄'}
-              title={isSidebarOpen ? '收起側邊欄' : '展開側邊欄'}
-              className="mr-1 flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 active:scale-95"
-            >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                className="h-4 w-4"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <rect x="3" y="4" width="18" height="16" rx="2" />
-                <path strokeLinecap="round" d="M9 4v16" />
-              </svg>
-            </button>
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span>兆豐SOP知識問答系統</span>
             {activeThreadId && (
