@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
 
+export const maxDuration = 150;
+
 export async function POST(request: Request) {
   try {
     // 接收使用者的新問題 (question)
