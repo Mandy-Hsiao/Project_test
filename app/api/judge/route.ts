@@ -1,13 +1,47 @@
 import { NextResponse } from 'next/server'
 
-export const maxDuration = 150;
+// Vercel 前端 Function 可等待後端完成 Judge + RAG。
+// 請確認前端專案已啟用 Fluid Compute，且方案允許此執行時間。
+export const maxDuration = 300
+
+// 預留時間回傳明確錯誤，避免前端先被 Vercel 強制終止。
+const BACKEND_TIMEOUT_MS = 280_000
+
+// 相容 CHAT_API_URL 設成 origin、/api、/api/chat 或 /api/judge。
+function buildJudgeUrl(apiUrl: string): string {
+  const url = new URL(apiUrl.trim())
+
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username || url.password || url.search || url.hash
+  ) {
+    throw new Error('CHAT_API_URL 必須是有效的後端 HTTP(S) 網址')
+  }
+
+  const path = url.pathname.replace(/\/+$/, '')
+
+  if (!path) {
+    url.pathname = '/api/judge'
+  } else if (path.endsWith('/api/judge') || path.endsWith('/judge')) {
+    url.pathname = path
+  } else if (path.endsWith('/api/chat') || path.endsWith('/chat')) {
+    url.pathname = path.replace(/\/chat$/, '/judge')
+  } else {
+    // 保留原有「API 基底路徑 + /judge」的作法。
+    url.pathname = path + '/judge'
+  }
+
+  return url.toString()
+}
 
 export async function POST(request: Request) {
+  const startedAt = Date.now()
+
   try {
     // 接收使用者的新問題 (question)
     const { question } = await request.json()
 
-    if (!question || typeof question !== 'string') {
+    if (!question || typeof question !== 'string' || !question.trim()) {
       return NextResponse.json({ error: '缺少 question 參數' }, { status: 400 })
     }
 
@@ -20,45 +54,111 @@ export async function POST(request: Request) {
       )
     }
 
-    // 去除結尾斜線，確保路徑組合正常（與 /api/chat 的作法一致）
-    const cleanUrl = apiUrl.replace(/\/$/, '')
+    // 安全地組合後端 /api/judge 網址，不重複附加 /judge。
+    const judgeUrl = buildJudgeUrl(apiUrl)
+    console.info('[Judge proxy] start:', judgeUrl)
 
     // 轉發給 Python FastAPI 的 /judge（先判斷主題相關性，相關才走 RAG 回答）
-    const response = await fetch(`${cleanUrl}/judge`, {
+    const response = await fetch(judgeUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     })
+
+    console.info(
+      '[Judge proxy] backend response:',
+      response.status,
+      'elapsed_ms:',
+      Date.now() - startedAt
+    )
 
     if (!response.ok) {
       const text = await response.text()
-      console.error('Python Judge API 回應失敗:', response.status, text)
+      const isTimeout = response.status === 504 || text.includes('FUNCTION_INVOCATION_TIMEOUT')
+
+      console.error(
+        '[Judge proxy] Python Judge API 回應失敗:',
+        response.status,
+        isTimeout ? 'FUNCTION_INVOCATION_TIMEOUT' : 'upstream error'
+      )
+
       return NextResponse.json(
-        { error: 'Python Judge API 呼叫失敗', backendStatus: response.status, detail: text.slice(0, 300) },
+        {
+          error: isTimeout ? 'Python Judge API 執行逾時' : 'Python Judge API 呼叫失敗',
+          backendStatus: response.status,
+          ...(isTimeout ? { detail: '後端 Function 在期限內未能回應' } : {}),
+        },
+        { status: isTimeout ? 504 : 502 }
+      )
+    }
+
+    let data: any
+    try {
+      data = await response.json()
+    } catch {
+      return NextResponse.json(
+        { error: 'Python Judge API 未回傳有效 JSON' },
         { status: 502 }
       )
     }
 
-    const data = await response.json()
-
     // 與主題無關 → 把提示訊息當作回答回傳，並標記 blocked
-    if (data.status === 'blocked') {
+    if (data?.status === 'blocked') {
       return NextResponse.json({
-        answer: data.message,
+        answer: data.message || '此問題與目前 SOP 主題無關。',
         blocked: true,
+        sources: [],
       })
     }
 
-    // 相關 → 取出 RAG 結果，回傳格式與 /api/chat 一致
-    const result = data.result ?? {}
+    // 相關 → 取出 RAG 結果，回傳格式與 /api/chat 一致。
+    // 同時相容新版平面 JSON 與 { status: "ok", result: {...} }。
+    const result = data?.result && typeof data.result === 'object'
+      ? data.result
+      : data
+
+    if (!result || typeof result.answer !== 'string') {
+      console.error('[Judge proxy] invalid backend answer format')
+      return NextResponse.json(
+        { error: 'Python Judge API 未回傳有效 answer 欄位' },
+        { status: 502 }
+      )
+    }
+
     return NextResponse.json({
       answer: result.answer,
-      title: result.title,
-      main_category: result.main_category,
-      sub_category: result.sub_category,
+      title: result.title ?? data.title,
+      main_category: result.main_category ?? data.main_category,
+      sub_category: result.sub_category ?? data.sub_category,
+
+      // 將後端 RAG 原文來源完整交給 ChatDashboard.tsx。
+      // 來源資料為原始文件 metadata，不重新生成頁碼或網址。
+      sources: Array.isArray(result.sources)
+        ? result.sources
+        : Array.isArray(data.sources)
+          ? data.sources
+          : [],
+      input_tokens: result.input_tokens ?? 0,
+      thinking_tokens: result.thinking_tokens ?? 0,
+      output_tokens: result.output_tokens ?? 0,
+      total_tokens: result.total_tokens ?? 0,
     })
-  } catch (error: any) {
-    console.error('Judge API 錯誤:', error)
-    return NextResponse.json({ error: error.message || '伺服器錯誤' }, { status: 500 })
+  } catch (error: unknown) {
+    const errorName = error instanceof Error ? error.name : 'UnknownError'
+    const timedOut = errorName === 'TimeoutError' || errorName === 'AbortError'
+
+    console.error(
+      '[Judge proxy] 錯誤:',
+      errorName,
+      'elapsed_ms:',
+      Date.now() - startedAt
+    )
+
+    return NextResponse.json(
+      { error: timedOut ? '等待 Python Judge API 回覆逾時' : 'Judge API 伺服器錯誤，請確認 CHAT_API_URL 與後端連線' },
+      { status: timedOut ? 504 : 500 }
+    )
   }
 }
