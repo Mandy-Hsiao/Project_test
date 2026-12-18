@@ -3,11 +3,8 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/utils/supabase/client'
 
-/*
- * Place at app/sop-source/page.tsx (or src/app/sop-source/page.tsx).
- * Every visit signs the original Storage object with the CURRENT user's session.
- * No service-role key, persistent signature, or public bucket is needed.
- */
+// Uses the original Project~ login session. The separate Storage project
+// is accessed only by the authorized Next.js server route.
 export default function SopSourcePage() {
   const [message, setMessage] = useState('正在確認原始 PDF 的存取權限…')
   const [signedLink, setSignedLink] = useState<string | null>(null)
@@ -21,32 +18,41 @@ export default function SopSourcePage() {
         const path = params.get('path') || ''
         const rawPage = params.get('page') || ''
         const page = Number(rawPage)
-        if (
-          !path || path !== path.trim() || path.includes('\\') ||
-          [...path].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
-          path.split('/').some(part => !part || part === '.' || part === '..') ||
-          !path.toLowerCase().endsWith('.pdf') ||
-          !/^\d+$/.test(rawPage) || !Number.isSafeInteger(page) || page < 1
-        ) {
+        if (!path || !/^\d+$/.test(rawPage) || !Number.isSafeInteger(page) || page < 1) {
           throw new Error('PDF 路徑或頁碼不正確。')
         }
 
+        // The browser's session belongs to Project~, not Database_Beforechunk.
+        // The server validates this token with getUser(token) before authorizing.
         const supabase = createClient()
-        const { data: auth, error: authError } = await supabase.auth.getUser()
-        if (authError || !auth.user) {
+        const { data, error: sessionError } = await supabase.auth.getSession()
+        const token = data.session?.access_token
+        if (sessionError || !token) {
           throw new Error('請先登入 SOP 智能知識庫，再點擊原文件連結。')
         }
-        const bucket = process.env.NEXT_PUBLIC_SUPABASE_SOP_BUCKET || 'BeforeChunk_PDF'
-        const { data, error } = await supabase.storage
-          .from(bucket)
-          .createSignedUrl(path, 900)
-        if (error || !data?.signedUrl) {
-          throw new Error('無法開啟文件，可能是文件已移除或您沒有閱讀權限。')
+
+        const response = await fetch('/api/sop-source', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ path, page }),
+          cache: 'no-store',
+        })
+
+        const result = await response.json().catch(() => null)
+        if (!response.ok || typeof result?.signed_url !== 'string') {
+          throw new Error(
+            typeof result?.error === 'string' ? result.error : '無法取得原始 PDF。'
+          )
         }
 
-        // Preserve the signature query string; PDF page is a fragment, not a query.
-        const url = new URL(data.signedUrl)
-        url.hash = `page=${page}`
+        const url = new URL(result.signed_url)
+        if (!['http:', 'https:'].includes(url.protocol)) {
+          throw new Error('原始 PDF 網址格式不正確。')
+        }
+
         if (!active) return
         setSignedLink(url.toString())
         setMessage(`正在開啟原始 PDF 第 ${page} 頁…`)
@@ -67,7 +73,7 @@ export default function SopSourcePage() {
       <h1 className="mb-4 text-lg font-semibold">原始 SOP 文件</h1>
       <p role="status">{message}</p>
       {signedLink && (
-        <a className="mt-4 inline-block text-blue-600 underline" href={signedLink}>
+        <a className="mt-4 inline-block text-blue-600 underline" href={signedLink} rel="noreferrer">
           若未自動跳轉，請點此開啟 PDF
         </a>
       )}
