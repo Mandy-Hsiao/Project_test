@@ -37,8 +37,10 @@ function normalizeSources(value: unknown): SourceItem[] {
   for (const item of value) {
     if (!item || typeof item !== 'object') continue
 
-    const path = typeof item.storage_path === 'string' ? item.storage_path : ''
-    const page = typeof item.page === 'number'
+    const path: string = typeof item.storage_path === 'string'
+      ? item.storage_path
+      : ''
+    const page: number = typeof item.page === 'number'
       ? item.page
       : typeof item.page === 'string' && /^\d+$/.test(item.page)
         ? Number(item.page)
