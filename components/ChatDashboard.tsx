@@ -16,11 +16,85 @@ interface ChatDashboardProps {
   onSignOut: () => void
 }
 
+// 原始 SOP 文件來源（由 RAG API 的 sources 欄位提供）
+interface SourceItem {
+  document_id?: string
+  document_title: string
+  file_name: string
+  storage_path: string
+  page: number
+  kind: 'cited' | 'retrieved_context'
+  evidence_ids: number[]
+}
+
+// 過濾不完整的來源，並以原始 PDF 路徑與頁碼去除重複引用
+function normalizeSources(value: unknown): SourceItem[] {
+  if (!Array.isArray(value)) return []
+
+  const sources: SourceItem[] = []
+  const seen = new Set<string>()
+
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+
+    const path = typeof item.storage_path === 'string' ? item.storage_path : ''
+    const page = typeof item.page === 'number'
+      ? item.page
+      : typeof item.page === 'string' && /^\d+$/.test(item.page)
+        ? Number(item.page)
+        : NaN
+
+    // 不接受不合法 PDF 路徑或無效頁碼，也不自行推測頁碼
+    if (
+      !path || path !== path.trim() || path.includes('\\') ||
+      [...path].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
+      path.split('/').some(part => !part || part === '.' || part === '..') ||
+      !path.toLowerCase().endsWith('.pdf') ||
+      !Number.isSafeInteger(page) || page < 1
+    ) continue
+
+    const key = JSON.stringify([path, page])
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    const fileName = typeof item.file_name === 'string' && item.file_name.trim()
+      ? item.file_name
+      : path.split('/').pop() || path
+
+    sources.push({
+      document_id: typeof item.document_id === 'string' ? item.document_id : undefined,
+      document_title: typeof item.document_title === 'string' && item.document_title.trim()
+        ? item.document_title
+        : fileName,
+      file_name: fileName,
+      storage_path: path,
+      page,
+      kind: item.kind === 'cited' ? 'cited' : 'retrieved_context',
+      evidence_ids: Array.isArray(item.evidence_ids)
+        ? item.evidence_ids.filter((id: unknown) =>
+            typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+          )
+        : [],
+    })
+  }
+
+  return sources
+}
+
+// 使用本機 /sop-source 頁面簽發 PDF 連結，不直接信任 API 提供的外部網址
+function sourceHref(source: SourceItem): string {
+  return '/sop-source?' + new URLSearchParams({
+    path: source.storage_path,
+    page: String(source.page),
+  }).toString()
+}
+
 // 定義討論串內的訊息結構
 interface MessageItem {
   id?: string
   role: 'user' | 'assistant'
   content: string
+  sources?: SourceItem[]
   rating?: number | null
   created_at?: string
 }
@@ -116,7 +190,10 @@ export default function ChatDashboard({
       .order('created_at', { ascending: true })
 
     if (!error && data) {
-      setMessages(data)
+      setMessages(data.map(row => ({
+        ...row,
+        sources: normalizeSources('sources' in row ? row.sources : undefined),
+      })))
     } else {
       console.error('載入對話失敗:', error?.message)
     }
@@ -207,7 +284,10 @@ export default function ChatDashboard({
         throw new Error(data.error || '取得回答失敗')
       }
 
-      const generatedAnswer = data.answer || '未取得有效回覆'
+      // 相容 /api/judge 的平面回覆，以及 { status, result: { answer, sources } } 格式
+      const result = data.result && typeof data.result === 'object' ? data.result : data
+      const generatedAnswer = data.answer || result.answer || data.message || '未取得有效回覆'
+      const sources = normalizeSources(data.sources ?? result.sources)
       const generatedTitle =
         isNewThread && typeof data.title === 'string' ? data.title.trim() : ''
 
@@ -234,17 +314,51 @@ export default function ChatDashboard({
       // F. 將 AI 回覆寫入 chat_messages 資料表
       let assistantMsgId: string | undefined = undefined
       if (currentThreadId) {
-        const { data: savedMsg } = await supabase
+        let { data: savedMsg, error: saveError } = await supabase
           .from('chat_messages')
           .insert([
             {
               thread_id: currentThreadId,
               role: 'assistant',
               content: generatedAnswer,
+              ...(sources.length > 0 ? { sources } : {}),
             },
           ])
           .select()
           .single()
+
+        // 若尚未完成資料庫 migration，保留原有的對話儲存流程。
+        // 此時來源仍顯示於本輪，只有歷史對話暫時無法保留來源。
+        if (
+          sources.length > 0 &&
+          saveError &&
+          (saveError.code === 'PGRST204' || saveError.code === '42703') &&
+          /sources/i.test(saveError.message)
+        ) {
+          const fallback = await supabase
+            .from('chat_messages')
+            .insert([
+              {
+                thread_id: currentThreadId,
+                role: 'assistant',
+                content: generatedAnswer,
+              },
+            ])
+            .select()
+            .single()
+
+          savedMsg = fallback.data
+          saveError = fallback.error
+
+          if (!saveError) {
+            setErrorMessage('回答已儲存，但來源連結尚未保留至歷史對話。請先新增 chat_messages.sources 欄位。')
+          }
+        }
+
+        if (saveError) {
+          console.error('AI 回覆儲存失敗:', saveError.message)
+          setErrorMessage('已取得回答，但暫時無法儲存至歷史對話。')
+        }
 
         assistantMsgId = savedMsg?.id
 
@@ -262,6 +376,7 @@ export default function ChatDashboard({
           id: assistantMsgId,
           role: 'assistant',
           content: generatedAnswer,
+          sources,
           rating: null,
         },
       ])
@@ -502,6 +617,36 @@ export default function ChatDashboard({
                       <div className="max-w-[85%] space-y-2">
                         <div className="rounded-2xl rounded-tl-none px-5 py-4 text-sm leading-relaxed shadow-sm bg-white text-slate-800 border border-slate-200">
                           <p className="whitespace-pre-wrap">{msg.content}</p>
+
+                          {/* 原始 SOP 文件來源：點擊即可開啟 PDF 指定頁面 */}
+                          {msg.sources && msg.sources.length > 0 && (
+                            <section className="mt-4 border-t border-slate-200 pt-3">
+                              <h3 className="mb-2 text-xs font-semibold text-slate-600">
+                                {msg.sources.every(source => source.kind === 'cited')
+                                  ? '原文引用'
+                                  : '檢索參考來源'}
+                              </h3>
+                              <ul className="space-y-2">
+                                {msg.sources.map(source => (
+                                  <li key={JSON.stringify([source.storage_path, source.page])}>
+                                    <a
+                                      href={sourceHref(source)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-sm text-blue-600 underline underline-offset-2 hover:text-blue-800 break-all"
+                                    >
+                                      {source.document_title} · 第 {source.page} 頁 ↗
+                                    </a>
+                                    {source.evidence_ids.length > 0 && (
+                                      <span className="ml-2 text-xs text-slate-400">
+                                        {source.evidence_ids.map(id => '證據 ' + id).join('、')}
+                                      </span>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            </section>
+                          )}
                         </div>
 
                         {/* Rating 評分按鈕（綁定該訊息 ID）*/}
