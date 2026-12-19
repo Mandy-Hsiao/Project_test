@@ -264,14 +264,6 @@ export default function ChatDashboard({
       const generatedAnswer = data.answer || result.answer || data.message || '未取得有效回覆'
       const sources = normalizeSources(data.sources ?? result.sources)
 
-      // 回答狀態：answered（Gemini 回答）/ insufficient（知識庫資料不足）/ blocked / error
-      const answerStatus: string =
-        typeof result.status === 'string'
-          ? result.status
-          : typeof data.status === 'string'
-            ? data.status
-            : 'answered'
-
       // 後端第一層攔截（前端規則漏網時的保險）：不建立任何紀錄
       if (data.status === 'blocked' || result.status === 'blocked') {
         setMessages((prev) => prev.slice(0, -1)) // 移除剛剛的樂觀提問
@@ -279,9 +271,6 @@ export default function ChatDashboard({
         setFilterNotice(generatedAnswer)
         return
       }
-
-      // 只有 Gemini 真的回答了，才值得再花一次 Gemini 產生對話標題
-      const shouldGenerateTitle = answerStatus === 'answered' || answerStatus === 'ok'
 
       let currentThreadId = activeThreadId
       let isNewThread = false
@@ -422,39 +411,38 @@ export default function ChatDashboard({
       ])
 
       // H. 新討論串的第一輪結束後產生對話標題（不阻塞畫面，回答已經先顯示）
-      //    只有 Gemini 真的回答時才呼叫 /api/title；資料不足或錯誤時直接用問題前 15 個字，省一次 Gemini
+      //    不論回答是否成功，新對話都會呼叫 /api/title 由 Gemini 整理標題（與原本行為一致）；
+      //    只有標題 API 失敗時，才退回用問題前 15 個字
       if (isNewThread && currentThreadId) {
         const titleThreadId: string = currentThreadId
         void (async () => {
           let newTitle = ''
 
-          if (shouldGenerateTitle) {
-            try {
-              const titleRes = await fetch('/api/title', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  messages: [
-                    { role: 'user', content: questionText },
-                    { role: 'assistant', content: generatedAnswer },
-                  ],
-                }),
-              })
+          try {
+            const titleRes = await fetch('/api/title', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                messages: [
+                  { role: 'user', content: questionText },
+                  { role: 'assistant', content: generatedAnswer },
+                ],
+              }),
+            })
 
-              if (titleRes.ok) {
-                const titleData = await titleRes.json()
-                newTitle =
-                  typeof titleData.title === 'string' ? titleData.title.trim() : ''
-              } else {
-                console.error(
-                  '[標題] /api/title 失敗:',
-                  titleRes.status,
-                  await titleRes.text()
-                )
-              }
-            } catch (titleError) {
-              console.error('[標題] 呼叫 /api/title 發生錯誤:', titleError)
+            if (titleRes.ok) {
+              const titleData = await titleRes.json()
+              newTitle =
+                typeof titleData.title === 'string' ? titleData.title.trim() : ''
+            } else {
+              console.error(
+                '[標題] /api/title 失敗:',
+                titleRes.status,
+                await titleRes.text()
+              )
             }
+          } catch (titleError) {
+            console.error('[標題] 呼叫 /api/title 發生錯誤:', titleError)
           }
 
           // 後備方案：不產生標題、標題 API 失敗或回傳空字串時，用問題前 15 個字
