@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { checkQuestion } from '@/lib/questionFilter'
 
 export async function POST(request: Request) {
   try {
@@ -7,6 +8,17 @@ export async function POST(request: Request) {
 
     if (!question || typeof question !== 'string') {
       return NextResponse.json({ error: '缺少 question 參數' }, { status: 400 })
+    }
+
+    // 第一層（伺服器端防線）：與前端相同的規則過濾
+    // 即使有人繞過前端直接打這支 API，也不會呼叫 Python / Pinecone / Gemini
+    const check = checkQuestion(question)
+    if (!check.allowed) {
+      return NextResponse.json({
+        status: 'blocked',
+        answer: check.message,
+        sources: [],
+      })
     }
 
     const apiUrl = process.env.CHAT_API_URL
@@ -21,7 +33,7 @@ export async function POST(request: Request) {
     // 去除結尾斜線，確保路徑組合正常
     const cleanUrl = apiUrl.replace(/\/$/, '')
 
-    // 轉發給獨立部署的 Python FastAPI（將問題與歷史紀錄一併送出）
+    // 轉發給獨立部署的 Python FastAPI（第二層、第三層都在 Python 端）
     const response = await fetch(`${cleanUrl}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -39,9 +51,13 @@ export async function POST(request: Request) {
 
     const data = await response.json()
 
-    // 回傳 AI 回答，若未來 Python 端有回傳標題與分類也會一併回傳
+    // 回傳 AI 回答。
+    // status：answered（Gemini 回答）/ insufficient（知識庫資料不足）/ blocked / error
+    // sources：原始 SOP 文件來源（前端用來顯示 PDF 引用連結，一定要帶回去）
     return NextResponse.json({
+      status: data.status ?? 'answered',
       answer: data.answer,
+      sources: Array.isArray(data.sources) ? data.sources : [],
       title: data.title,
       main_category: data.main_category,
       sub_category: data.sub_category,
