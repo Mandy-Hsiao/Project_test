@@ -670,7 +670,7 @@ export default function ChatDashboard({
                                     </a>
                                     {source.evidence_ids.length > 0 && (
                                       <span className="ml-2 text-xs text-slate-400">
-                                        {source.evidence_ids.map(id => '證據 ' + id).join('、')}
+                                        {source.evidence_ids.map(id => '來源 ' + id).join('、')}
                                       </span>
                                     )}
                                   </li>
