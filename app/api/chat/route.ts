@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { checkQuestion } from '@/lib/questionFilter'
+import { checkQuestion, getFilterRules } from '@/lib/questionFilter'
 
 export async function POST(request: Request) {
   try {
@@ -12,7 +12,8 @@ export async function POST(request: Request) {
 
     // 第一層（伺服器端防線）：與前端相同的規則過濾
     // 即使有人繞過前端直接打這支 API，也不會呼叫 Python / Pinecone / Gemini
-    const check = checkQuestion(question)
+    const rules = await getFilterRules() // 有快取；讀取失敗會自動用內建預設清單
+    const check = checkQuestion(question, rules)
     if (!check.allowed) {
       return NextResponse.json({
         status: 'blocked',

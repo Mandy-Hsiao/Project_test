@@ -5,7 +5,7 @@ import { createClient } from '@/utils/supabase/client'
 import Sidebar, { HistoryItem } from './Sidebar'
 import UploadDocumentModal from './UploadDocumentModal'
 import { useTheme } from './ThemeProvider'
-import { checkQuestion } from '@/lib/questionFilter'
+import { checkQuestion, getFilterRules } from '@/lib/questionFilter'
 
 // 後端聊天 API 路徑（app/api/chat/route.ts）：三層過濾都在這條路徑上
 const CHAT_ENDPOINT = '/api/chat'
@@ -208,6 +208,11 @@ export default function ChatDashboard({
     setIsLoading(false)
   }
 
+  // 頁面載入時先把第一層過濾的關鍵字（存在 Supabase）讀進快取，送出問題時就不用等
+  useEffect(() => {
+    void getFilterRules()
+  }, [])
+
   // 3. 送出訊息（三層過濾：前端規則 → 後端 Pinecone 資料充分性 → Gemini 回答）
   const handleSend = async () => {
     if (!input.trim() || isLoading) return
@@ -216,7 +221,8 @@ export default function ChatDashboard({
 
     // 第一層：前端規則過濾
     // 不呼叫 Python / Pinecone / Gemini，也不建立討論串、不寫入聊天紀錄
-    const check = checkQuestion(questionText)
+    const rules = await getFilterRules() // 有快取；讀取失敗會自動用內建預設清單
+    const check = checkQuestion(questionText, rules)
     if (!check.allowed) {
       setFilterNotice(check.message)
       setErrorMessage('')
@@ -670,7 +676,7 @@ export default function ChatDashboard({
                                     </a>
                                     {source.evidence_ids.length > 0 && (
                                       <span className="ml-2 text-xs text-slate-400">
-                                        {source.evidence_ids.map(id => '來源 ' + id).join('、')}
+                                        {source.evidence_ids.map(id => '證據 ' + id).join('、')}
                                       </span>
                                     )}
                                   </li>
