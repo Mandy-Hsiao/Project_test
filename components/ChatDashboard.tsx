@@ -190,7 +190,8 @@ export default function ChatDashboard({
         const formatted: HistoryItem[] = data.map((t) => ({
           id: t.id,
           question: t.title,
-          created_at: t.created_at,
+          // 側邊欄顯示的時間改用「最後發問時間」，才會跟排序一致
+          created_at: t.updated_at || t.created_at,
         }))
         setThreads(formatted)
       }
@@ -326,6 +327,31 @@ export default function ChatDashboard({
         ])
       }
 
+      // 在舊對話追問時，立刻把該討論串移到清單最上面
+      if (currentThreadId) {
+        const threadId: string = currentThreadId
+        const now = new Date().toISOString()
+
+        setThreads((prev) => {
+          const target = prev.find((t) => t.id === threadId)
+          if (!target) return prev // 新討論串剛剛已經放在最上面
+          return [
+            { ...target, created_at: now },
+            ...prev.filter((t) => t.id !== threadId),
+          ]
+        })
+
+        // 寫回資料庫，重新整理後順序才會保留
+        const { error: touchError } = await supabase
+          .from('threads')
+          .update({ updated_at: now })
+          .eq('id', threadId)
+
+        if (touchError) {
+          console.error('更新討論串時間失敗:', touchError.message)
+        }
+      }
+
       // E. 將使用者提問寫入 chat_messages 資料表
       if (currentThreadId) {
         await supabase.from('chat_messages').insert([
@@ -424,12 +450,6 @@ export default function ChatDashboard({
         }
 
         assistantMsgId = savedMsg?.id
-
-        // 更新討論串最後更新時間
-        await supabase
-          .from('threads')
-          .update({ updated_at: new Date().toISOString() })
-          .eq('id', currentThreadId)
       }
 
       // G. 畫面加入 AI 回覆氣泡
