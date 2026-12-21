@@ -944,3 +944,32 @@ html[data-theme='light'] .admin-dashboard-global .admin-document-repository .adm
   border-color: #7541b8 !important;
   color: #3f176f !important;
 }
+
+
+/* 覆蓋原本的酒紅色統計卡片，改為乾淨白底與深墨綠邊框 */
+.admin-dashboard .admin-metric-card,
+.admin-dashboard .admin-metric-card:first-child {
+  background: #ffffff !important;
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+}
+
+.admin-dashboard .admin-metric-card:first-child span,
+.admin-dashboard .admin-metric-card:first-child div {
+  color: inherit !important;
+}
+
+/* 將第一張統計卡片的深酒紅改為柔和淺紅底色 */
+.admin-dashboard .admin-metric-card:first-child {
+  background: #fff1f2 !important;
+  background-color: #fff1f2 !important;
+  border-color: #fecdd3 !important;
+}
+
+.admin-dashboard .admin-metric-card:first-child span {
+  color: #e4c2cc !important;
+}
+
+.admin-dashboard .admin-metric-card:first-child div {
+  color: #0d0004 !important;
+}
