@@ -103,11 +103,25 @@ export default function SopSourcePage() {
     }
   }, [refreshCount])
 
+  function backToChat() {
+    // 原文引用是開新分頁，關閉後就回到原本的對話
+    window.close()
+    // 瀏覽器不允許關閉分頁時，改為直接前往對話首頁
+    window.setTimeout(() => window.location.assign('/'), 200)
+  }
+
   return (
     <main className="flex min-h-screen flex-col bg-white text-sm">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
         <h1 role="status" className="font-semibold">{message}</h1>
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className="rounded border px-3 py-1.5"
+            onClick={backToChat}
+          >
+            ← 返回對話
+          </button>
           <button
             type="button"
             className="rounded border px-3 py-1.5 disabled:opacity-50"
