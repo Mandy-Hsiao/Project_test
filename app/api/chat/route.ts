@@ -1,8 +1,33 @@
 import { NextResponse } from 'next/server'
 
+function estimateTokenUsage(
+  question: string,
+  history: unknown,
+  answer: unknown
+) {
+  const historyContentLength = Array.isArray(history)
+    ? history.reduce((length, item: unknown) => {
+        if (!item || typeof item !== 'object' || !('content' in item)) {
+          return length
+        }
+        return length + (typeof item.content === 'string' ? item.content.length : 0)
+      }, 0)
+    : 0
+  const inputTokens = Math.ceil((question.length + historyContentLength) * 1.5)
+  const outputTokens = Math.ceil(
+    (typeof answer === 'string' ? answer.length : 0) * 1.5
+  )
+
+  return {
+    input_tokens: inputTokens,
+    thinking_tokens: 0,
+    output_tokens: outputTokens,
+    total_tokens: inputTokens + outputTokens,
+  }
+}
+
 export async function POST(request: Request) {
   try {
-    // 接收使用者的新問題 (question) 與該討論串的前文歷史 (history)
     const { question, history = [] } = await request.json()
 
     if (!question || typeof question !== 'string') {
@@ -18,16 +43,15 @@ export async function POST(request: Request) {
       )
     }
 
-    // 去除結尾斜線，確保路徑組合正常
+    // 去除結尾斜線，確保路徑組合正常（.env.local 的 .../api/ + chat = .../api/chat）
     const cleanUrl = apiUrl.replace(/\/$/, '')
 
-    // 轉發給獨立部署的 Python FastAPI（將問題與歷史紀錄一併送出）
     const response = await fetch(`${cleanUrl}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         question,
-        history, // 傳遞格式範例：[{ role: 'user', content: '...' }, { role: 'assistant', content: '...' }]
+        history,
       }),
     })
 
@@ -39,12 +63,23 @@ export async function POST(request: Request) {
 
     const data = await response.json()
 
-    // 回傳 AI 回答，若未來 Python 端有回傳標題與分類也會一併回傳
+    // 直接讀取後端回傳最外層的 4 個真實 Token 欄位，不再過濾掉
+    const tokenUsage =
+      data.total_tokens !== undefined
+        ? {
+            input_tokens: data.input_tokens ?? 0,
+            thinking_tokens: data.thinking_tokens ?? 0,
+            output_tokens: data.output_tokens ?? 0,
+            total_tokens: data.total_tokens ?? 0,
+          }
+        : estimateTokenUsage(question, history, data.answer)
+
     return NextResponse.json({
       answer: data.answer,
       title: data.title,
       main_category: data.main_category,
       sub_category: data.sub_category,
+      token_usage: tokenUsage,
     })
   } catch (error: any) {
     console.error('Chat API 錯誤:', error)

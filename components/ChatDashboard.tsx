@@ -16,12 +16,23 @@ interface ChatDashboardProps {
   onSignOut: () => void
 }
 
-// 定義討論串內的訊息結構
+// 定義討論串內的 Token 與訊息結構（相容後端 4 欄位與前端估算欄位）
+interface TokenUsage {
+  input_tokens?: number
+  thinking_tokens?: number
+  output_tokens?: number
+  prompt_tokens?: number
+  candidates_tokens?: number
+  total_tokens: number
+  source?: string
+}
+
 interface MessageItem {
   id?: string
   role: 'user' | 'assistant'
   content: string
   rating?: number | null
+  token_usage?: TokenUsage | null
   created_at?: string
 }
 
@@ -45,15 +56,17 @@ export default function ChatDashboard({
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
 
-  // 👈 新增：控制「員工 SOP 文件上傳彈窗」開關狀態
+  // 控制「員工 SOP 文件上傳彈窗」開關狀態
   const [isUploadOpen, setIsUploadOpen] = useState(false)
 
-  // 新增：控制左側側邊欄收合／展開（會記住上次的選擇）
+  // 控制左側側邊欄收合／展開（會記住上次的選擇）
   const [isSidebarOpen, setIsSidebarOpen] = useState(true)
 
   useEffect(() => {
     try {
-      if (localStorage.getItem('sidebarOpen') === 'false') setIsSidebarOpen(false)
+      if (localStorage.getItem('sidebarOpen') === 'false') {
+        setIsSidebarOpen(false)
+      }
     } catch {}
   }, [])
 
@@ -187,9 +200,9 @@ export default function ChatDashboard({
         role: m.role,
         content: m.content,
       }))
-      
-      // E. 呼叫 /api/chat 取得 AI 回答
-      const res = await fetch('/api/judge', {
+
+      // E. 方案 A：直接呼叫 /api/chat 取得 AI 回答與 Token 消耗明細
+      const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -197,21 +210,19 @@ export default function ChatDashboard({
           history: contextHistory,
         }),
       })
+
       if (!res.ok) {
         const errorText = await res.text()
         throw new Error(`API 呼叫失敗 (${res.status})：${errorText}`)
       }
 
       const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || '取得回答失敗')
-      }
-
       const generatedAnswer = data.answer || '未取得有效回覆'
+      const tokenUsage: TokenUsage | null = data.token_usage ?? null
       const generatedTitle =
         isNewThread && typeof data.title === 'string' ? data.title.trim() : ''
 
-      // 僅在新討論串的第一輪使用 LLM 產生的標題
+      // 僅在新討論串的第一輪使用主 API 產生的標題
       if (currentThreadId && generatedTitle) {
         const { error: titleUpdateError } = await supabase
           .from('threads')
@@ -231,7 +242,7 @@ export default function ChatDashboard({
         }
       }
 
-      // F. 將 AI 回覆寫入 chat_messages 資料表
+      // F. 將 AI 回覆與 token_usage 寫入 chat_messages 資料表
       let assistantMsgId: string | undefined = undefined
       if (currentThreadId) {
         const { data: savedMsg } = await supabase
@@ -241,6 +252,7 @@ export default function ChatDashboard({
               thread_id: currentThreadId,
               role: 'assistant',
               content: generatedAnswer,
+              token_usage: tokenUsage,
             },
           ])
           .select()
@@ -263,12 +275,12 @@ export default function ChatDashboard({
           role: 'assistant',
           content: generatedAnswer,
           rating: null,
+          token_usage: tokenUsage,
         },
       ])
 
-      // H. 新增：新討論串的第一輪結束後，呼叫 /api/title 讓 LLM 產生對話標題
-      //    （不阻塞畫面，回答已經先顯示；若標題 API 失敗，改用問題前 15 個字當標題）
-      if (isNewThread && currentThreadId) {
+      // H. 僅在主 API 未提供標題時，才非同步呼叫 /api/title 產生對話標題
+      if (isNewThread && currentThreadId && !generatedTitle) {
         const titleThreadId: string = currentThreadId
         void (async () => {
           let newTitle = ''
@@ -395,8 +407,7 @@ export default function ChatDashboard({
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-900">
-      {/* 左側討論串清單 */}
-      {/* 可收合的外層（新增） */}
+      {/* 左側討論串清單（可收合外層） */}
       <div
         className={`flex shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out ${
           isSidebarOpen ? 'w-72' : 'w-0'
@@ -404,23 +415,23 @@ export default function ChatDashboard({
         aria-hidden={!isSidebarOpen}
         inert={!isSidebarOpen}
       >
-      <div className="flex w-72 shrink-0">
-      <Sidebar
-        userEmail={userEmail}
-        employeeName={employeeName}
-        userRole={userRole}
-        department={department}
-        isAdmin={isAdmin}
-        onSignOut={onSignOut}
-        history={threads}
-        activeHistoryId={activeThreadId}
-        onSelectHistory={handleSelectHistory}
-        onDeleteHistory={handleDeleteHistory}
-        onRenameHistory={handleRenameHistory}
-        onNewChat={handleNewChat}
-        onOpenUploadModal={() => setIsUploadOpen(true)} // 👈 綁定開啟員工上傳 SOP 彈窗
-      />
-      </div>
+        <div className="flex w-72 shrink-0">
+          <Sidebar
+            userEmail={userEmail}
+            employeeName={employeeName}
+            userRole={userRole}
+            department={department}
+            isAdmin={isAdmin}
+            onSignOut={onSignOut}
+            history={threads}
+            activeHistoryId={activeThreadId}
+            onSelectHistory={handleSelectHistory}
+            onDeleteHistory={handleDeleteHistory}
+            onRenameHistory={handleRenameHistory}
+            onNewChat={handleNewChat}
+            onOpenUploadModal={() => setIsUploadOpen(true)}
+          />
+        </div>
       </div>
 
       {/* 右側主對話區 */}
@@ -463,7 +474,9 @@ export default function ChatDashboard({
               suppressHydrationWarning
               aria-label={`切換至${theme === 'light' ? '深色' : '淺色'}模式`}
               title={theme === 'light' ? '切換至深色模式' : '切換至淺色模式'}
-              className={`theme-toggle-button ${theme === 'light' ? 'theme-toggle-light' : 'theme-toggle-dark'}`}
+              className={`theme-toggle-button ${
+                theme === 'light' ? 'theme-toggle-light' : 'theme-toggle-dark'
+              }`}
             >
               <span aria-hidden="true">{theme === 'light' ? '☾' : '☼'}</span>
             </button>
@@ -478,9 +491,7 @@ export default function ChatDashboard({
                 SOP
               </div>
               <h2 className="text-xl font-bold text-slate-800">歡迎使用 SOP 智能知識庫</h2>
-              <p className="mt-2 text-sm text-slate-500">
-                請在下方輸入問題...
-              </p>
+              <p className="mt-2 text-sm text-slate-500">請在下方輸入問題...</p>
             </div>
           ) : (
             <div className="max-w-3xl mx-auto space-y-6">
@@ -502,9 +513,24 @@ export default function ChatDashboard({
                       <div className="max-w-[85%] space-y-2">
                         <div className="rounded-2xl rounded-tl-none px-5 py-4 text-sm leading-relaxed shadow-sm bg-white text-slate-800 border border-slate-200">
                           <p className="whitespace-pre-wrap">{msg.content}</p>
+                          {msg.token_usage && (
+                            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 pt-2 text-xs text-slate-500">
+                              <span>
+                                🔥 Token 燃燒：{msg.token_usage.total_tokens} tokens
+                              </span>
+                              <details>
+                                <summary className="cursor-pointer hover:text-slate-700">
+                                  JSON 明細
+                                </summary>
+                                <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-50 p-2 text-[11px] leading-relaxed text-slate-600">
+                                  {JSON.stringify(msg.token_usage, null, 2)}
+                                </pre>
+                              </details>
+                            </div>
+                          )}
                         </div>
 
-                        {/* Rating 評分按鈕（綁定該訊息 ID）*/}
+                        {/* Rating 評分按鈕（綁定該訊息 ID） */}
                         {msg.id && (
                           <div className="flex items-center gap-3 px-1">
                             <span className="text-[11px] text-slate-400">這個回答有幫助嗎？</span>
@@ -517,7 +543,6 @@ export default function ChatDashboard({
                                     : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
                                 }`}
                               >
-
                                 <span>滿意</span>
                               </button>
 
@@ -529,7 +554,6 @@ export default function ChatDashboard({
                                     : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
                                 }`}
                               >
-                                
                                 <span>待改進</span>
                               </button>
                             </div>
@@ -595,7 +619,7 @@ export default function ChatDashboard({
         </div>
       </main>
 
-      {/* 👈 新增：一般員工 SOP 知識文件上傳與管理彈窗 */}
+      {/* 一般員工 SOP 知識文件上傳與管理彈窗 */}
       <UploadDocumentModal
         isOpen={isUploadOpen}
         onClose={() => setIsUploadOpen(false)}
