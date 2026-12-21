@@ -10,14 +10,13 @@ export async function GET(req: Request) {
     } = await supabase.auth.getUser()
 
     if (!user) {
-      return NextResponse.json({ error: '未授權' }, { status: 401 })
+      return NextResponse.json({ error: '未授權存取' }, { status: 401 })
     }
 
     const { searchParams } = new URL(req.url)
     const scope = (searchParams.get('scope') as 'global' | 'department' | 'personal') || 'personal'
     const department = searchParams.get('department') || ''
 
-    // 用一般（受 RLS 保護）的 client 讀取「自己」的角色/部門
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('role, department')
@@ -31,36 +30,27 @@ export async function GET(req: Request) {
     const userRole = (profile?.role as 'admin' | 'manager' | 'user') || 'user'
     const userDept = profile?.department || ''
 
-    // 權限檢查
-    if (scope === 'global' && userRole !== 'admin') {
-      return NextResponse.json({ error: '無全域權限' }, { status: 403 })
-    }
-    if (scope === 'department' && userRole !== 'admin' && userRole !== 'manager') {
-      return NextResponse.json({ error: '無部門權限' }, { status: 403 })
-    }
-    if (scope === 'department' && userRole === 'manager' && department && department !== userDept) {
-      return NextResponse.json({ error: '只能查看自己部門' }, { status: 403 })
+    // 彙總統計數據（global / department）嚴格限制僅總管理員可檢視
+    if ((scope === 'global' || scope === 'department') && userRole !== 'admin') {
+      return NextResponse.json(
+        { error: '權限不足：去識別化彙總統計數據僅限總管理員檢視' },
+        { status: 403 },
+      )
     }
 
     const db: any = scope === 'personal' ? supabase : createAdminClient()
-
-    let query = db.from('chat_history').select('*')
+    let query = db.from('chat_history').select('id, user_id, question, created_at')
 
     if (scope === 'personal') {
       query = query.eq('user_id', user.id)
     } else if (scope === 'department') {
       const deptToQuery = department || userDept
       if (deptToQuery) {
-        // 排除 role 為 admin 的使用者，僅納入該部門的主管與一般同仁
-        const { data: deptUsers, error: deptUsersError } = await db
+        const { data: deptUsers } = await db
           .from('profiles')
           .select('id')
           .eq('department', deptToQuery)
           .neq('role', 'admin')
-
-        if (deptUsersError) {
-          console.error('[Analytics API] Department users query error:', deptUsersError)
-        }
 
         const userIds = deptUsers?.map((u: any) => u.id) || []
         if (userIds.length > 0) {
@@ -68,47 +58,36 @@ export async function GET(req: Request) {
         } else {
           return NextResponse.json({
             totalQuestions: 0,
-            uniqueUsers: 0,
             questionsPerDay: {},
             departmentBreakdown: undefined,
-            topQuestions: [],
+            topTopics: [],
           })
         }
       }
     }
-    // scope === 'global' 無額外篩選
 
     const { data: chats, error: chatsError } = await query.order('created_at', {
       ascending: false,
     })
 
     if (chatsError) {
-      console.error('[Analytics API] Chats query error:', chatsError)
-      return NextResponse.json({
-        totalQuestions: 0,
-        uniqueUsers: 0,
-        questionsPerDay: {},
-        departmentBreakdown: scope === 'global' ? {} : undefined,
-        topQuestions: [],
-      })
+      return NextResponse.json({ error: '讀取統計數據失敗' }, { status: 500 })
     }
 
-    console.log(`[Analytics API] Found ${chats?.length || 0} chats for scope: ${scope}`)
+    const safeChats = chats || []
 
     return NextResponse.json({
-      totalQuestions: chats?.length || 0,
-      uniqueUsers: new Set(chats?.map((c: any) => c.user_id)).size,
-      questionsPerDay: calculateDailyBreakdown(chats || []),
+      totalQuestions: safeChats.length,
+      questionsPerDay: calculateDailyBreakdown(safeChats),
       departmentBreakdown:
-        scope === 'global' ? await calculateDepartmentBreakdown(chats || [], db) : undefined,
-      topQuestions: getTopQuestions(chats || [], 10),
+        scope === 'global' ? await calculateDepartmentBreakdown(safeChats, db) : undefined,
+      topTopics: getAnonymizedTopicTrends(safeChats),
+      personalRecentTopics:
+        scope === 'personal' ? getPersonalQuestions(safeChats, 10) : undefined,
     })
   } catch (error) {
     console.error('[Analytics API] Unexpected error:', error)
-    return NextResponse.json(
-      { error: '伺服器錯誤', details: String(error) },
-      { status: 500 },
-    )
+    return NextResponse.json({ error: '伺服器發生預期外錯誤' }, { status: 500 })
   }
 }
 
@@ -123,27 +102,25 @@ const calculateDailyBreakdown = (chats: any[]) => {
 
 const calculateDepartmentBreakdown = async (chats: any[], supabase: any) => {
   const breakdown: Record<string, number> = {}
-
-  // 批量查詢非 admin 用戶的部門信息
   const userIds = [...new Set(chats.map((c: any) => c.user_id))]
+  if (userIds.length === 0) return {}
+
   const { data: users } = await supabase
     .from('profiles')
     .select('id, department, role')
     .in('id', userIds)
 
-  // 建立對應表（過濾掉 admin）
   const userDeptMap = new Map<string, string>()
   users?.forEach((u: any) => {
     if (u.role !== 'admin') {
-      userDeptMap.set(u.id, u.department || '未知')
+      userDeptMap.set(u.id, u.department || '未分配部門')
     }
   })
 
   let validDeptChatsCount = 0
   chats.forEach((chat: any) => {
-    // 若該提問者為 admin 則不納入部門分佈計算
     if (userDeptMap.has(chat.user_id)) {
-      const dept = userDeptMap.get(chat.user_id) || '未知'
+      const dept = userDeptMap.get(chat.user_id) || '未分配部門'
       breakdown[dept] = (breakdown[dept] || 0) + 1
       validDeptChatsCount++
     }
@@ -158,22 +135,66 @@ const calculateDepartmentBreakdown = async (chats: any[], supabase: any) => {
   )
 }
 
-const getTopQuestions = (chats: any[], limit: number) => {
-  const map = new Map<string, number>()
+const getAnonymizedTopicTrends = (chats: any[]) => {
+  const topicRules: Array<{ topic: string; pattern: RegExp }> = [
+    {
+      topic: '帳號權限與 AD／VPN 申請',
+      pattern: /帳號|權限|密碼|解鎖|重設|AD|SSO|VPN|開通|離職|異動|門禁/i,
+    },
+    {
+      topic: '軟硬體設備與網路連線排除',
+      pattern: /電腦|筆電|印表機|螢幕|網路|Wi-Fi|斷線|連線|安裝|軟體|授權|Office|Outlook|Teams/i,
+    },
+    {
+      topic: '資訊安全與憑證金鑰管理',
+      pattern: /資安|憑證|SSL|TLS|防火牆|白名單|弱點|掃描|釣魚|病毒|加密|個資|外洩|MFA|雙重驗證/i,
+    },
+    {
+      topic: '系統上線部署與版控變更',
+      pattern: /上線|部署|版本|版控|Git|發布|更版|測試環境|UAT|SIT|正式環境|PROD|回滾|變更單/i,
+    },
+    {
+      topic: '資料庫查詢與批次排程異常',
+      pattern: /資料庫|DB|SQL|查詢|備份|還原|排程|批次|Batch|ETL|資料同步|交易紀錄|Log/i,
+    },
+    {
+      topic: '伺服器維運與系統效能告警',
+      pattern: /伺服器|Server|主機|當機|延遲|效能|CPU|記憶體|磁碟|空間|重啟|API|Timeout|逾時|500|502/i,
+    },
+  ]
+
+  const counts = new Map<string, number>()
 
   chats.forEach((chat) => {
     const q = chat.question?.trim() || ''
-    if (q.length === 0) return
+    if (!q) return
 
-    // 歸一化問題（移除尾部的標點、空格）
-    const normalized = q.replace(/[？?。，、\s]+$/g, '').toLowerCase()
-    if (normalized.length === 0) return
-
-    map.set(q, (map.get(q) || 0) + 1)
+    let matchedTopic = '其他一般業務諮詢'
+    for (const rule of topicRules) {
+      if (rule.pattern.test(q)) {
+        matchedTopic = rule.topic
+        break
+      }
+    }
+    counts.set(matchedTopic, (counts.get(matchedTopic) || 0) + 1)
   })
 
-  console.log(`[Analytics API] Found ${map.size} unique questions`)
+  const total = chats.length || 1
+  return Array.from(counts.entries())
+    .map(([topic, count]) => ({
+      topic,
+      count,
+      percentage: Number(((count / total) * 100).toFixed(1)),
+    }))
+    .sort((a, b) => b.count - a.count)
+}
 
+const getPersonalQuestions = (chats: any[], limit: number) => {
+  const map = new Map<string, number>()
+  chats.forEach((chat) => {
+    const q = chat.question?.trim() || ''
+    if (q) map.set(q, (map.get(q) || 0) + 1)
+  })
   return Array.from(map.entries())
     .map(([question, count]) => ({ question, count }))
     .sort((a, b) => b.count - a.count)

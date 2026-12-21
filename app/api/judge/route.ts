@@ -1,11 +1,42 @@
 import { NextResponse } from 'next/server'
 
+function estimateTokenUsage(
+  question: string,
+  history: unknown,
+  answer: unknown
+) {
+  const historyContentLength = Array.isArray(history)
+    ? history.reduce((length, item: unknown) => {
+        if (!item || typeof item !== 'object' || !('content' in item)) {
+          return length
+        }
+        return length + (typeof item.content === 'string' ? item.content.length : 0)
+      }, 0)
+    : 0
+
+  const inputTokens = Math.ceil((question.length + historyContentLength) * 1.5)
+  const outputTokens = Math.ceil(
+    (typeof answer === 'string' ? answer.length : 0) * 1.5
+  )
+
+  return {
+    input_tokens: inputTokens,
+    thinking_tokens: 0,
+    output_tokens: outputTokens,
+    total_tokens: inputTokens + outputTokens,
+  }
+}
+
 // Vercel 前端 Function 可等待後端完成 Judge + RAG。
 // 請確認前端專案已啟用 Fluid Compute，且方案允許此執行時間。
 export const maxDuration = 300
 
 // 預留時間回傳明確錯誤，避免前端先被 Vercel 強制終止。
 const BACKEND_TIMEOUT_MS = 280_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 // 相容 CHAT_API_URL 設成 origin、/api、/api/chat 或 /api/judge。
 function buildJudgeUrl(apiUrl: string): string {
@@ -38,8 +69,8 @@ export async function POST(request: Request) {
   const startedAt = Date.now()
 
   try {
-    // 接收使用者的新問題 (question)
-    const { question } = await request.json()
+    // 接收使用者的新問題 (question) 與前文歷史 (history)
+    const { question, history = [] } = await request.json()
 
     if (!question || typeof question !== 'string' || !question.trim()) {
       return NextResponse.json({ error: '缺少 question 參數' }, { status: 400 })
@@ -62,7 +93,7 @@ export async function POST(request: Request) {
     const response = await fetch(judgeUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, history }),
       cache: 'no-store',
       signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     })
@@ -86,17 +117,21 @@ export async function POST(request: Request) {
 
       return NextResponse.json(
         {
-          error: isTimeout ? 'Python Judge API 執行逾時' : 'Python Judge API 呼叫失敗',
+          error: isTimeout
+            ? 'Python Judge API 執行逾時'
+            : 'Python Judge API 呼叫失敗',
           backendStatus: response.status,
-          ...(isTimeout ? { detail: '後端 Function 在期限內未能回應' } : {}),
+          detail: isTimeout
+            ? '後端 Function 在期限內未能回應'
+            : text.slice(0, 300),
         },
         { status: isTimeout ? 504 : 502 }
       )
     }
 
-    let data: any
+    let payload: unknown
     try {
-      data = await response.json()
+      payload = await response.json()
     } catch {
       return NextResponse.json(
         { error: 'Python Judge API 未回傳有效 JSON' },
@@ -104,28 +139,62 @@ export async function POST(request: Request) {
       )
     }
 
-    // 與主題無關 → 把提示訊息當作回答回傳，並標記 blocked
-    if (data?.status === 'blocked') {
+    if (!isRecord(payload)) {
+      return NextResponse.json(
+        { error: 'Python Judge API 未回傳有效 JSON 物件' },
+        { status: 502 }
+      )
+    }
+    const data = payload
+
+    // 與主題無關 → 把提示訊息當作回答回傳，並標記 blocked（若後端有回傳 judge 階段的 Token 也一併保留）
+    if (data.status === 'blocked') {
+      const blockedTokenUsage =
+        data.total_tokens !== undefined
+          ? {
+              input_tokens: data.input_tokens ?? 0,
+              thinking_tokens: data.thinking_tokens ?? 0,
+              output_tokens: data.output_tokens ?? 0,
+              total_tokens: data.total_tokens ?? 0,
+            }
+          : null
+
       return NextResponse.json({
-        answer: data.message || '此問題與目前 SOP 主題無關。',
+        answer:
+          typeof data.message === 'string'
+            ? data.message
+            : '此問題與目前 SOP 主題無關。',
         blocked: true,
+        token_usage: blockedTokenUsage,
         sources: [],
       })
     }
 
     // 相關 → 取出 RAG 結果，回傳格式與 /api/chat 一致。
     // 同時相容新版平面 JSON 與 { status: "ok", result: {...} }。
-    const result = data?.result && typeof data.result === 'object'
+    const result = isRecord(data.result)
       ? data.result
       : data
 
-    if (!result || typeof result.answer !== 'string') {
+    if (typeof result.answer !== 'string') {
       console.error('[Judge proxy] invalid backend answer format')
       return NextResponse.json(
         { error: 'Python Judge API 未回傳有效 answer 欄位' },
         { status: 502 }
       )
     }
+
+    const tokenUsage =
+      result.token_usage ??
+      (result.total_tokens !== undefined || data.total_tokens !== undefined
+        ? {
+            input_tokens: result.input_tokens ?? data.input_tokens ?? 0,
+            thinking_tokens:
+              result.thinking_tokens ?? data.thinking_tokens ?? 0,
+            output_tokens: result.output_tokens ?? data.output_tokens ?? 0,
+            total_tokens: result.total_tokens ?? data.total_tokens ?? 0,
+          }
+        : estimateTokenUsage(question, history, result.answer))
 
     return NextResponse.json({
       answer: result.answer,
@@ -140,10 +209,7 @@ export async function POST(request: Request) {
         : Array.isArray(data.sources)
           ? data.sources
           : [],
-      input_tokens: result.input_tokens ?? 0,
-      thinking_tokens: result.thinking_tokens ?? 0,
-      output_tokens: result.output_tokens ?? 0,
-      total_tokens: result.total_tokens ?? 0,
+      token_usage: tokenUsage,
     })
   } catch (error: unknown) {
     const errorName = error instanceof Error ? error.name : 'UnknownError'

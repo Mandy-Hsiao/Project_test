@@ -17,7 +17,7 @@ interface AdminDashboardClientProps {
   department: string
   userRole: 'admin' | 'manager' | 'user'
   employeeName?: string
-  initialMembers?: any[] // 接收伺服器端傳來的同仁名單
+  initialMembers?: any[]
 }
 
 export default function AdminDashboardClient({
@@ -33,18 +33,17 @@ export default function AdminDashboardClient({
   const supabase = createClient()
   const { theme, toggleTheme } = useTheme()
 
-  // 依身分決定預設呈現的分頁
-  const [activeTab, setActiveTab] = useState<'global' | 'department' | 'personal' | 'users' | 'review'>(
-    isAdmin ? 'global' : isManager ? 'department' : 'personal',
-  )
+  // 總管理員預設直接顯示合併後的「熱門提問與統計趨勢 (global)」頁籤
+  const [activeTab, setActiveTab] = useState<
+    'global' | 'department' | 'personal' | 'users' | 'review'
+  >(isAdmin ? 'global' : isManager ? 'department' : 'personal')
 
-  // 角色分級頁籤：整合數據分析、同仁名單與 SOP 審核中心
   const tabs: Array<{
     id: 'global' | 'department' | 'personal' | 'users' | 'review'
     label: string
     visible: boolean
   }> = [
-    { id: 'global', label: '全域數據', visible: isAdmin },
+    { id: 'global', label: '熱門提問與統計趨勢', visible: isAdmin },
     { id: 'department', label: '部門分析', visible: isManager },
     { id: 'personal', label: '個人歷史', visible: !isAdmin },
     {
@@ -52,10 +51,9 @@ export default function AdminDashboardClient({
       label: isAdmin ? '全域用戶管理' : '部門同仁名單',
       visible: isAdmin || isManager,
     },
-    // 主管與管理員專屬的知識庫文件審核/原文件庫分頁
     {
       id: 'review',
-      label: isAdmin ? ' 知識庫原文件庫' : ' 部門 SOP 審核中心',
+      label: isAdmin ? '知識庫原文件庫' : '部門 SOP 審核中心',
       visible: isAdmin || isManager,
     },
   ]
@@ -94,7 +92,7 @@ export default function AdminDashboardClient({
                   : '我的提問歷史後台'}
             </h1>
             <p className="text-xs text-slate-400">
-              {roleLabel}視圖 {employeeName ? `· ${employeeName}` : ''}
+              {roleLabel}視圖 {employeeName ? `・ ${employeeName}` : ''}
             </p>
           </div>
         </div>
@@ -104,8 +102,8 @@ export default function AdminDashboardClient({
               type="button"
               onClick={toggleTheme}
               suppressHydrationWarning
-              aria-label={`切換至${theme === 'light' ? '深色' : '淺色'}模式`}
-              title={theme === 'light' ? '切換至深色模式' : '切換至淺色模式'}
+              aria-label={`切換為${theme === 'light' ? '深色' : '淺色'}模式`}
+              title={theme === 'light' ? '切換為深色模式' : '切換為淺色模式'}
               className={`theme-toggle-button ${theme === 'light' ? 'theme-toggle-light' : 'theme-toggle-dark'}`}
             >
               {theme === 'light' ? (
@@ -183,7 +181,7 @@ export default function AdminDashboardClient({
         </div>
       </div>
 
-      {/* 內容區域 */}
+      {/* 內容區塊 */}
       <main className="flex-1 p-6 max-w-6xl mx-auto w-full">
         {activeTab === 'users' ? (
           <AdminUserManagement
@@ -193,7 +191,6 @@ export default function AdminDashboardClient({
             initialMembers={initialMembers}
           />
         ) : activeTab === 'review' ? (
-          /* 判斷：總管理員渲染全公司原文件庫；部門主管渲染審核中心 */
           isAdmin ? (
             <AdminDocumentRepository adminId={user.id || ''} />
           ) : (

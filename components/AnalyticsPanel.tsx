@@ -1,18 +1,24 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useCallback } from 'react'
 
-interface TopQuestion {
+interface TopicTrend {
+  topic: string
+  count: number
+  percentage: number
+}
+
+interface PersonalQuestion {
   question: string
   count: number
 }
 
 interface StatsData {
   totalQuestions: number
-  uniqueUsers: number
-  questionsPerDay: Record<string, number>
+  questionsPerDay?: Record<string, number>
   departmentBreakdown?: Record<string, { count: number; percentage: string }>
-  topQuestions: TopQuestion[]
+  topTopics: TopicTrend[]
+  personalRecentTopics?: PersonalQuestion[]
 }
 
 interface AnalyticsPanelProps {
@@ -30,142 +36,223 @@ export default function AnalyticsPanel({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    async function fetchStats() {
-      try {
-        setLoading(true)
-        setError(null)
-        const params = new URLSearchParams({ scope })
-        if (department) params.append('department', department)
+  const fetchStats = useCallback(async () => {
+    try {
+      setLoading(true)
+      setError(null)
 
-        console.log(`[AnalyticsPanel] Fetching ${scope} data for department: ${department}`)
+      const params = new URLSearchParams({ scope })
+      if (department) params.append('department', department)
 
-        const res = await fetch(`/api/analytics/stats?${params}`)
-        const result = await res.json()
+      const res = await fetch(`/api/analytics/stats?${params}`)
+      const result = await res.json()
 
-        if (!res.ok) {
-          throw new Error(result.error || `HTTP ${res.status}`)
-        }
-
-        console.log(`[AnalyticsPanel] Data loaded successfully:`, result)
-        setData(result)
-      } catch (err) {
-        const errorMsg = String(err)
-        console.error(`[AnalyticsPanel] Error:`, errorMsg)
-        setError(errorMsg)
-      } finally {
-        setLoading(false)
+      if (!res.ok) {
+        throw new Error(result.error || `HTTP ${res.status}`)
       }
-    }
 
-    fetchStats()
+      setData(result)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
   }, [scope, department])
 
-  if (loading)
+  useEffect(() => {
+    fetchStats()
+  }, [fetchStats])
+
+  if (loading) {
     return (
-      <div className="text-center text-slate-400 py-12 bg-slate-800/40 rounded-lg border border-slate-700">
-        ⏳ 載入數據中...
+      <div className="text-center text-slate-600 py-12 bg-white rounded-lg border border-slate-200">
+        載入統計分析數據中...
       </div>
     )
+  }
 
-  if (error)
+  if (error) {
     return (
-      <div className="text-center py-8 bg-red-900/20 border border-red-700 rounded-lg p-4">
-        <div className="text-red-400 font-bold mb-2">⚠️ 錯誤</div>
-        <div className="text-red-300 text-sm">{error}</div>
-        <div className="text-slate-400 text-xs mt-2">
-          {scope === 'global'
-            ? '無法載入全域數據，請確認您有管理員權限'
-            : scope === 'department'
-              ? '無法載入部門數據，請確認您是該部門的主管'
-              : '無法載入個人數據'}
+      <div className="text-center py-8 bg-white border border-slate-200 rounded-lg p-6">
+        <div className="text-amber-700 font-bold mb-2">⚠️ 存取受限</div>
+        <div className="text-slate-700 text-sm">{error}</div>
+        <div className="text-slate-500 text-xs mt-2">
+          {scope !== 'personal'
+            ? '為保障同仁隱私，全公司去識別化彙總趨勢僅限總管理員檢視。'
+            : '無法載入個人歷史數據，請確認登入狀態。'}
         </div>
       </div>
     )
+  }
 
-  if (!data)
-    return (
-      <div className="text-center text-slate-400 py-12">
-        暫無數據
-      </div>
-    )
+  if (!data) {
+    return <div className="text-center text-slate-500 py-12">暫無統計數據</div>
+  }
 
-  const weekTrend = getWeekTrend(data.questionsPerDay)
+  const topTopics = Array.isArray(data.topTopics) ? data.topTopics : []
+  const dailyMap = data.questionsPerDay || {}
+  const weekTrend = getWeekTrend(dailyMap)
   const isPersonal = scope === 'personal'
+  const recentDates = Object.entries(dailyMap)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-7)
+  const maxDailyCount = Math.max(...recentDates.map(([, c]) => c), 1)
 
   return (
     <div className="admin-analytics-panel space-y-6">
-      {/* 核心指標：個人歷史不需要「活躍人數」與「平均每人提問」，這兩個指標只在部門/全域才有意義 */}
-      <div className={`grid gap-4 ${isPersonal ? 'grid-cols-1 sm:w-64' : 'grid-cols-3'}`}>
+      {/* 去識別化合規狀態提示列（僅在彙總模式下顯示） */}
+      {!isPersonal && (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-emerald-50/90 border border-emerald-200 px-4 py-3 rounded-lg text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-emerald-950">
+            <span className="font-bold">🛡️ 去識別化統計檢視模式</span>
+            <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-950 border border-emerald-300 rounded font-medium">
+              僅限總管理員檢視彙總趨勢・已隱藏個人與原始對話明細
+            </span>
+          </div>
+          <span className="text-emerald-900 font-semibold">
+            累計樣本數：{data.totalQuestions} 筆
+          </span>
+        </div>
+      )}
+
+      {/* 核心統計卡片 */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <MetricCard
-          label={isPersonal ? '我的總提問數' : '總提問數'}
+          label={isPersonal ? '我的累計提問數' : '累計彙總提問數（去識別化）'}
           value={data.totalQuestions}
           trend={weekTrend}
           color="emerald"
         />
-        {!isPersonal && (
-          <>
-            <MetricCard
-              label="活躍人數"
-              value={data.uniqueUsers}
-              color="blue"
-            />
-            <MetricCard
-              label="平均每人提問"
-              value={(data.totalQuestions / Math.max(data.uniqueUsers, 1)).toFixed(1)}
-              color="amber"
-            />
-          </>
-        )}
+        <MetricCard
+          label="涵蓋業務主題類別數"
+          value={topTopics.length}
+          color="slate"
+        />
       </div>
 
-      {/* 高頻提問分析 */}
-      <div className="bg-slate-800/60 border border-slate-700 p-4 rounded-lg">
-        <h3 className="text-sm font-bold text-white mb-3">
-          {isPersonal ? '我的常見提問（前 10）' : '常見提問（前 10）'}
-        </h3>
-        {data.topQuestions.length === 0 ? (
-          <div className="text-slate-400 text-xs py-4 text-center">暫無提問數據</div>
+      {/* 區塊一：熱門提問業務主題排行榜（去識別化彙總） */}
+      <div className="bg-white border border-slate-200 shadow-xs p-5 rounded-lg">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-sm font-bold text-slate-800">
+            {isPersonal ? '我的常見提問（前 10）' : '🔥 熱門提問業務主題排行榜（去識別化彙總）'}
+          </h3>
+          {!isPersonal && (
+            <span className="text-xs text-slate-500">
+              已隱藏提問者與原始對話句型
+            </span>
+          )}
+        </div>
+
+        {isPersonal ? (
+          !data.personalRecentTopics || data.personalRecentTopics.length === 0 ? (
+            <div className="text-slate-400 text-xs py-4 text-center">暫無提問數據</div>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {data.personalRecentTopics.map((q, i) => (
+                <div key={i} className="flex items-center justify-between text-xs">
+                  <span className="text-slate-700 flex-1 truncate pr-2">
+                    {i + 1}. {q.question}
+                  </span>
+                  <span className="text-emerald-900 font-bold">{q.count}x</span>
+                </div>
+              ))}
+            </div>
+          )
+        ) : topTopics.length === 0 ? (
+          <div className="text-slate-400 text-xs py-4 text-center">暫無主題統計數據</div>
         ) : (
-          <div className="space-y-2 max-h-64 overflow-y-auto">
-            {data.topQuestions.map((q, i) => (
-              <div key={i} className="flex items-center justify-between text-xs">
-                <span className="text-slate-300 flex-1 truncate pr-2">
-                  {i + 1}. {q.question}
-                </span>
-                <span className="text-emerald-400 font-bold">{q.count}x</span>
+          <div className="space-y-3.5">
+            {topTopics.map((item, i) => (
+              <div key={item.topic} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold ${
+                        i === 0
+                          ? 'bg-emerald-800 text-white'
+                          : i === 1
+                            ? 'bg-emerald-700/80 text-white'
+                            : i === 2
+                              ? 'bg-emerald-600/70 text-white'
+                              : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {i + 1}
+                    </span>
+                    <span className="text-slate-800 font-semibold">{item.topic}</span>
+                  </div>
+                  <span className="text-emerald-900 font-bold">
+                    {item.count} 次（{item.percentage}%）
+                  </span>
+                </div>
+                <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-900 to-emerald-700 transition-all"
+                    style={{ width: `${Math.max(item.percentage, 3)}%` }}
+                  />
+                </div>
               </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* 部門分佈（管理員視圖） */}
-      {userRole === 'admin' && data.departmentBreakdown && Object.keys(data.departmentBreakdown).length > 0 && (
-        <div className="bg-slate-800/60 border border-slate-700 p-4 rounded-lg">
-          <h3 className="text-sm font-bold text-white mb-3">
-            部門提問分佈
-          </h3>
-          <div className="space-y-2">
-            {Object.entries(data.departmentBreakdown)
-              .sort(([, a], [, b]) => b.count - a.count)
-              .map(([dept, { count, percentage }]) => (
-                <div key={dept} className="flex items-center gap-2 text-xs">
-                  <div className="flex-1 bg-slate-700 rounded-full h-5 relative overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-all"
-                      style={{
-                        width: `${Number(percentage)}%`,
-                      }}
-                    />
-                  </div>
-                  <span className="w-32 text-slate-300">{dept}</span>
-                  <span className="text-slate-400 w-12 text-right">{count}</span>
+      {/* 區塊二：近 7 日提問 Log 統計趨勢圖（去識別化時間序列） */}
+      <div className="bg-white border border-slate-200 shadow-xs p-5 rounded-lg">
+        <h3 className="text-sm font-bold text-slate-800 mb-3">
+          📈 近 7 日提問 Log 統計趨勢（去識別化時間序列）
+        </h3>
+        {recentDates.length === 0 ? (
+          <div className="text-slate-400 text-xs py-4 text-center">暫無趨勢數據</div>
+        ) : (
+          <div className="space-y-2.5">
+            {recentDates.map(([date, count]) => (
+              <div key={date} className="flex items-center gap-3 text-xs">
+                <span className="w-24 text-slate-600 font-mono">{date}</span>
+                <div className="flex-1 bg-slate-100 rounded-full h-4 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-900 to-emerald-700 transition-all"
+                    style={{ width: `${Math.max((count / maxDailyCount) * 100, 4)}%` }}
+                  />
                 </div>
-              ))}
+                <span className="w-12 text-right text-slate-800 font-semibold">
+                  {count} 筆
+                </span>
+              </div>
+            ))}
           </div>
-        </div>
-      )}
+        )}
+      </div>
+
+      {/* 區塊三：各部門諮詢量佔比趨勢（去識別化彙總） */}
+      {!isPersonal &&
+        userRole === 'admin' &&
+        data.departmentBreakdown &&
+        Object.keys(data.departmentBreakdown).length > 0 && (
+          <div className="bg-white border border-slate-200 shadow-xs p-5 rounded-lg">
+            <h3 className="text-sm font-bold text-slate-800 mb-3">
+              🏢 各部門諮詢量佔比趨勢（去識別化彙總）
+            </h3>
+            <div className="space-y-2.5">
+              {Object.entries(data.departmentBreakdown)
+                .sort(([, a], [, b]) => b.count - a.count)
+                .map(([dept, { count, percentage }]) => (
+                  <div key={dept} className="flex items-center gap-2 text-xs">
+                    <span className="w-28 text-slate-700 truncate">{dept}</span>
+                    <div className="flex-1 bg-slate-100 rounded-full h-4 relative overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-teal-900 to-teal-700 transition-all"
+                        style={{ width: `${Number(percentage)}%` }}
+                      />
+                    </div>
+                    <span className="text-slate-800 w-20 text-right font-medium">
+                      {count} 筆 ({percentage}%)
+                    </span>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
     </div>
   )
 }
@@ -181,31 +268,28 @@ function MetricCard({
   trend?: string
   color?: string
 }) {
-  const colorMap: Record<string, string> = {
-    emerald: 'from-emerald-500 to-emerald-400',
-    blue: 'from-blue-500 to-cyan-400',
-    amber: 'from-amber-500 to-orange-400',
-    slate: 'from-slate-500 to-slate-400',
+  const borderMap: Record<string, string> = {
+    emerald: 'border-t-4 border-t-emerald-800',
+    slate: 'border-t-4 border-t-slate-600',
   }
 
   return (
-    <div className="admin-metric-card bg-slate-800/60 border border-slate-700 p-4 rounded-lg overflow-hidden relative">
-      <div
-        className={`absolute inset-0 bg-gradient-to-br ${colorMap[color]} opacity-5`}
-      />
-      <div className="relative z-10">
-        <span className="text-xs text-slate-400">{label}</span>
-        <div className="text-2xl font-bold text-white mt-1">{value}</div>
-        {trend && <span className="text-xs text-emerald-400 mt-1 block">↑ {trend}</span>}
-      </div>
+    <div
+      className={`admin-metric-card bg-white border border-slate-200 shadow-xs p-5 rounded-lg ${borderMap[color]}`}
+    >
+      <span className="text-xs text-slate-500 font-medium">{label}</span>
+      <div className="text-2xl font-bold text-slate-900 mt-1">{value}</div>
+      {trend && (
+        <span className="text-xs text-emerald-800 font-semibold mt-1 block">
+          趨勢：{trend}
+        </span>
+      )}
     </div>
   )
 }
 
 function getWeekTrend(dailyData: Record<string, number>): string {
-  const dates = Object.keys(dailyData)
-    .sort()
-    .slice(-7)
+  const dates = Object.keys(dailyData).sort().slice(-7)
   if (dates.length < 2) return '0%'
 
   const prev = dates.slice(0, Math.floor(dates.length / 2))
@@ -216,5 +300,5 @@ function getWeekTrend(dailyData: Record<string, number>): string {
 
   if (prevSum === 0) return '0%'
   const growth = (((currSum - prevSum) / prevSum) * 100).toFixed(0)
-  return `${growth}% (本週)`
+  return `${Number(growth) >= 0 ? '+' : ''}${growth}% (近期變化)`
 }
