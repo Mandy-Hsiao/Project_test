@@ -89,6 +89,7 @@ export default function AnalyticsPanel({
     return <div className="text-center text-slate-500 py-12">暫無統計數據</div>
   }
 
+  const topTopics = Array.isArray(data.topTopics) ? data.topTopics : []
   const dailyMap = data.questionsPerDay || {}
   const weekTrend = getWeekTrend(dailyMap)
   const isPersonal = scope === 'personal'
@@ -124,7 +125,7 @@ export default function AnalyticsPanel({
         />
         <MetricCard
           label="涵蓋業務主題類別數"
-          value={data.topTopics.length}
+          value={topTopics.length}
           color="slate"
         />
       </div>
@@ -157,11 +158,11 @@ export default function AnalyticsPanel({
               ))}
             </div>
           )
-        ) : data.topTopics.length === 0 ? (
+        ) : topTopics.length === 0 ? (
           <div className="text-slate-400 text-xs py-4 text-center">暫無主題統計數據</div>
         ) : (
           <div className="space-y-3.5">
-            {data.topTopics.map((item, i) => (
+            {topTopics.map((item, i) => (
               <div key={item.topic} className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2">
