@@ -5,6 +5,10 @@ import { createClient } from '@/utils/supabase/client'
 import Sidebar, { HistoryItem } from './Sidebar'
 import UploadDocumentModal from './UploadDocumentModal'
 import { useTheme } from './ThemeProvider'
+import { checkQuestion, getFilterRules } from '@/lib/questionFilter'
+
+// 後端聊天 API 路徑（app/api/chat/route.ts）：三層過濾都在這條路徑上
+const CHAT_ENDPOINT = '/api/chat'
 
 interface ChatDashboardProps {
   userEmail?: string
@@ -27,10 +31,87 @@ interface TokenUsage {
   source?: string
 }
 
+// 原始 SOP 文件來源（由 RAG API 的 sources 欄位提供）
+interface SourceItem {
+  document_id?: string
+  document_title: string
+  file_name: string
+  storage_path: string
+  page: number
+  kind: 'cited' | 'retrieved_context'
+  evidence_ids: number[]
+}
+
+// 過濾不完整的來源，並以原始 PDF 路徑與頁碼去除重複引用
+function normalizeSources(value: unknown): SourceItem[] {
+  if (!Array.isArray(value)) return []
+
+  const sources: SourceItem[] = []
+  const seen = new Set<string>()
+
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+
+    const path: string = typeof item.storage_path === 'string'
+      ? item.storage_path
+      : ''
+    const page: number = typeof item.page === 'number'
+      ? item.page
+      : typeof item.page === 'string' && /^\d+$/.test(item.page)
+        ? Number(item.page)
+        : NaN
+
+    // 不接受不合法 PDF 路徑或無效頁碼，也不自行推測頁碼
+    if (
+      !path || path !== path.trim() || path.includes('\\') ||
+      [...path].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
+      path.split('/').some(part => !part || part === '.' || part === '..') ||
+      !path.toLowerCase().endsWith('.pdf') ||
+      !Number.isSafeInteger(page) || page < 1
+    ) continue
+
+    const key = JSON.stringify([path, page])
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    const fileName = typeof item.file_name === 'string' && item.file_name.trim()
+      ? item.file_name
+      : path.split('/').pop() || path
+
+    sources.push({
+      document_id: typeof item.document_id === 'string' ? item.document_id : undefined,
+      document_title: typeof item.document_title === 'string' && item.document_title.trim()
+        ? item.document_title
+        : fileName,
+      file_name: fileName,
+      storage_path: path,
+      page,
+      kind: item.kind === 'cited' ? 'cited' : 'retrieved_context',
+      evidence_ids: Array.isArray(item.evidence_ids)
+        ? item.evidence_ids.filter((id: unknown) =>
+            typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+          )
+        : [],
+    })
+  }
+
+  return sources
+}
+
+// 使用本機 /sop-source 頁面簽發 PDF 連結，不直接信任 API 提供的外部網址
+function sourceHref(source: SourceItem): string {
+  return '/sop-source?' + new URLSearchParams({
+    path: source.storage_path,
+    page: String(source.page),
+  }).toString()
+}
+
+// 定義討論串內的訊息結構
 interface MessageItem {
   id?: string
   role: 'user' | 'assistant'
   content: string
+  sources?: SourceItem[]
   rating?: number | null
   token_usage?: TokenUsage | null
   created_at?: string
@@ -55,6 +136,8 @@ export default function ChatDashboard({
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  // 第一層過濾（或後端攔截）的提示訊息：不會寫入聊天紀錄
+  const [filterNotice, setFilterNotice] = useState('')
 
   // 控制「員工 SOP 文件上傳彈窗」開關狀態
   const [isUploadOpen, setIsUploadOpen] = useState(false)
@@ -129,18 +212,38 @@ export default function ChatDashboard({
       .order('created_at', { ascending: true })
 
     if (!error && data) {
-      setMessages(data)
+      setMessages(data.map(row => ({
+        ...row,
+        sources: normalizeSources('sources' in row ? row.sources : undefined),
+      })))
     } else {
       console.error('載入對話失敗:', error?.message)
     }
     setIsLoading(false)
   }
 
-  // 3. 送出訊息（支援首問建串與連續追問）
+  // 頁面載入時先把第一層過濾的關鍵字（存在 Supabase）讀進快取，送出問題時就不用等
+  useEffect(() => {
+    void getFilterRules()
+  }, [])
+
+  // 3. 送出訊息（三層過濾：前端規則 → 後端 Pinecone 資料充分性 → Gemini 回答）
   const handleSend = async () => {
     if (!input.trim() || isLoading) return
 
     const questionText = input.trim()
+
+    // 第一層：前端規則過濾
+    // 不呼叫 Python / Pinecone / Gemini，也不建立討論串、不寫入聊天紀錄
+    const rules = await getFilterRules() // 有快取；讀取失敗會自動用內建預設清單
+    const check = checkQuestion(questionText, rules)
+    if (!check.allowed) {
+      setFilterNotice(check.message)
+      setErrorMessage('')
+      return // 保留輸入框內容，讓使用者可以直接修改
+    }
+
+    setFilterNotice('')
     setInput('')
     setErrorMessage('')
 
@@ -150,10 +253,49 @@ export default function ChatDashboard({
     setIsLoading(true)
 
     try {
+      // B. 提取最近 6 則歷史對話作為 Context 送給後端
+      const contextHistory = messages.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }))
+
+      // C. 先呼叫後端取得回答（第二層、第三層都在後端）
+      //    注意：討論串與訊息要等確定「不是被攔截」之後才建立，避免產生無意義的聊天紀錄
+      const res = await fetch(CHAT_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: questionText,
+          history: contextHistory,
+        }),
+      })
+      if (!res.ok) {
+        const errorText = await res.text()
+        throw new Error(`API 呼叫失敗 (${res.status})：${errorText}`)
+      }
+
+      const data = await res.json()
+      if (data.error) {
+        throw new Error(data.error || '取得回答失敗')
+      }
+
+      // 相容 /api/judge 的 { status, result: {...} } 格式，以及 /api/chat 的平面回覆
+      const result = data.result && typeof data.result === 'object' ? data.result : data
+      const generatedAnswer = data.answer || result.answer || data.message || '未取得有效回覆'
+      const sources = normalizeSources(data.sources ?? result.sources)
+
+      // 後端第一層攔截（前端規則漏網時的保險）：不建立任何紀錄
+      if (data.status === 'blocked' || result.status === 'blocked') {
+        setMessages((prev) => prev.slice(0, -1)) // 移除剛剛的樂觀提問
+        setInput(questionText)
+        setFilterNotice(generatedAnswer)
+        return
+      }
+
       let currentThreadId = activeThreadId
       let isNewThread = false
 
-      // B. 如果是「新對話」（尚未有 thread_id），先在 Supabase 建立討論串
+      // D. 如果是「新對話」（尚未有 thread_id），在 Supabase 建立討論串
       if (!currentThreadId && userId) {
         const pendingTitle = '新對話'
         const { data: threadData, error: threadErr } = await supabase
@@ -184,7 +326,7 @@ export default function ChatDashboard({
         ])
       }
 
-      // C. 將使用者提問寫入 chat_messages 資料表
+      // E. 將使用者提問寫入 chat_messages 資料表
       if (currentThreadId) {
         await supabase.from('chat_messages').insert([
           {
@@ -195,30 +337,18 @@ export default function ChatDashboard({
         ])
       }
 
-      // D. 提取最近 6 則歷史對話作為 Context 送給後端
-      const contextHistory = messages.slice(-6).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }))
-
-      // E. 方案 A：直接呼叫 /api/chat 取得 AI 回答與 Token 消耗明細
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: questionText,
-          history: contextHistory,
-        }),
-      })
-
-      if (!res.ok) {
-        const errorText = await res.text()
-        throw new Error(`API 呼叫失敗 (${res.status})：${errorText}`)
-      }
-
-      const data = await res.json()
-      const generatedAnswer = data.answer || '未取得有效回覆'
-      const tokenUsage: TokenUsage | null = data.token_usage ?? null
+      const tokenData = result.token_usage ?? data.token_usage
+      const tokenUsage: TokenUsage | null =
+        tokenData ??
+        (result.total_tokens !== undefined || data.total_tokens !== undefined
+          ? {
+              input_tokens: result.input_tokens ?? data.input_tokens ?? 0,
+              thinking_tokens:
+                result.thinking_tokens ?? data.thinking_tokens ?? 0,
+              output_tokens: result.output_tokens ?? data.output_tokens ?? 0,
+              total_tokens: result.total_tokens ?? data.total_tokens ?? 0,
+            }
+          : null)
       const generatedTitle =
         isNewThread && typeof data.title === 'string' ? data.title.trim() : ''
 
@@ -245,7 +375,7 @@ export default function ChatDashboard({
       // F. 將 AI 回覆與 token_usage 寫入 chat_messages 資料表
       let assistantMsgId: string | undefined = undefined
       if (currentThreadId) {
-        const { data: savedMsg } = await supabase
+        let { data: savedMsg, error: saveError } = await supabase
           .from('chat_messages')
           .insert([
             {
@@ -253,10 +383,45 @@ export default function ChatDashboard({
               role: 'assistant',
               content: generatedAnswer,
               token_usage: tokenUsage,
+              ...(sources.length > 0 ? { sources } : {}),
             },
           ])
           .select()
           .single()
+
+        // 若尚未完成資料庫 migration，保留原有的對話儲存流程。
+        // 此時來源仍顯示於本輪，只有歷史對話暫時無法保留來源。
+        if (
+          sources.length > 0 &&
+          saveError &&
+          (saveError.code === 'PGRST204' || saveError.code === '42703') &&
+          /sources/i.test(saveError.message)
+        ) {
+          const fallback = await supabase
+            .from('chat_messages')
+            .insert([
+              {
+                thread_id: currentThreadId,
+                role: 'assistant',
+                content: generatedAnswer,
+                token_usage: tokenUsage,
+              },
+            ])
+            .select()
+            .single()
+
+          savedMsg = fallback.data
+          saveError = fallback.error
+
+          if (!saveError) {
+            setErrorMessage('回答已儲存，但來源連結尚未保留至歷史對話。請先新增 chat_messages.sources 欄位。')
+          }
+        }
+
+        if (saveError) {
+          console.error('AI 回覆儲存失敗:', saveError.message)
+          setErrorMessage('已取得回答，但暫時無法儲存至歷史對話。')
+        }
 
         assistantMsgId = savedMsg?.id
 
@@ -274,6 +439,7 @@ export default function ChatDashboard({
           id: assistantMsgId,
           role: 'assistant',
           content: generatedAnswer,
+          sources,
           rating: null,
           token_usage: tokenUsage,
         },
@@ -312,7 +478,7 @@ export default function ChatDashboard({
             console.error('[標題] 呼叫 /api/title 發生錯誤:', titleError)
           }
 
-          // 後備方案：標題 API 失敗或回傳空字串時，用問題前 15 個字
+          // 後備方案：不產生標題、標題 API 失敗或回傳空字串時，用問題前 15 個字
           if (!newTitle) {
             newTitle = questionText.replace(/\s+/g, ' ').trim().slice(0, 15)
           }
@@ -371,6 +537,7 @@ export default function ChatDashboard({
     setActiveThreadId(null)
     setMessages([])
     setErrorMessage('')
+    setFilterNotice('')
     setInput('')
   }
 
@@ -528,6 +695,36 @@ export default function ChatDashboard({
                               </details>
                             </div>
                           )}
+
+                          {/* 原始 SOP 文件來源：點擊即可開啟 PDF 指定頁面 */}
+                          {msg.sources && msg.sources.length > 0 && (
+                            <section className="mt-4 border-t border-slate-200 pt-3">
+                              <h3 className="mb-2 text-xs font-semibold text-slate-600">
+                                {msg.sources.every(source => source.kind === 'cited')
+                                  ? '原文引用'
+                                  : '檢索參考來源'}
+                              </h3>
+                              <ul className="space-y-2">
+                                {msg.sources.map(source => (
+                                  <li key={JSON.stringify([source.storage_path, source.page])}>
+                                    <a
+                                      href={sourceHref(source)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-sm text-blue-600 underline underline-offset-2 hover:text-blue-800 break-all"
+                                    >
+                                      {source.document_title} · 第 {source.page} 頁 ↗
+                                    </a>
+                                    {source.evidence_ids.length > 0 && (
+                                      <span className="ml-2 text-xs text-slate-400">
+                                        {source.evidence_ids.map(id => '證據 ' + id).join('、')}
+                                      </span>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            </section>
+                          )}
                         </div>
 
                         {/* Rating 評分按鈕（綁定該訊息 ID） */}
@@ -592,12 +789,24 @@ export default function ChatDashboard({
 
         {/* 底部輸入框 */}
         <div className="p-4 bg-white border-t border-slate-200">
+          {/* 第一層過濾提示（不是聊天紀錄，只暫時顯示） */}
+          {filterNotice && (
+            <div
+              role="status"
+              className="max-w-4xl mx-auto mb-3 rounded-xl p-3 text-xs bg-amber-50 text-amber-700 border border-amber-200"
+            >
+              {filterNotice}
+            </div>
+          )}
           <div className="max-w-4xl mx-auto flex items-center gap-3">
             <div className="relative flex min-w-0 flex-1 items-center">
               <input
                 type="text"
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  setInput(e.target.value)
+                  if (filterNotice) setFilterNotice('')
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && handleSend()}
                 placeholder={
                   activeThreadId
