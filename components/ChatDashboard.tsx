@@ -5,6 +5,10 @@ import { createClient } from '@/utils/supabase/client'
 import Sidebar, { HistoryItem } from './Sidebar'
 import UploadDocumentModal from './UploadDocumentModal'
 import { useTheme } from './ThemeProvider'
+import { checkQuestion, getFilterRules } from '@/lib/questionFilter'
+
+// 後端聊天 API 路徑（app/api/chat/route.ts）：三層過濾都在這條路徑上
+const CHAT_ENDPOINT = '/api/chat'
 
 interface ChatDashboardProps {
   userEmail?: string
@@ -120,6 +124,8 @@ export default function ChatDashboard({
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  // 第一層過濾（或後端攔截）的提示訊息：不會寫入聊天紀錄
+  const [filterNotice, setFilterNotice] = useState('')
 
   // 👈 新增：控制「員工 SOP 文件上傳彈窗」開關狀態
   const [isUploadOpen, setIsUploadOpen] = useState(false)
@@ -202,11 +208,28 @@ export default function ChatDashboard({
     setIsLoading(false)
   }
 
-  // 3. 送出訊息（支援首問建串與連續追問）
+  // 頁面載入時先把第一層過濾的關鍵字（存在 Supabase）讀進快取，送出問題時就不用等
+  useEffect(() => {
+    void getFilterRules()
+  }, [])
+
+  // 3. 送出訊息（三層過濾：前端規則 → 後端 Pinecone 資料充分性 → Gemini 回答）
   const handleSend = async () => {
     if (!input.trim() || isLoading) return
 
     const questionText = input.trim()
+
+    // 第一層：前端規則過濾
+    // 不呼叫 Python / Pinecone / Gemini，也不建立討論串、不寫入聊天紀錄
+    const rules = await getFilterRules() // 有快取；讀取失敗會自動用內建預設清單
+    const check = checkQuestion(questionText, rules)
+    if (!check.allowed) {
+      setFilterNotice(check.message)
+      setErrorMessage('')
+      return // 保留輸入框內容，讓使用者可以直接修改
+    }
+
+    setFilterNotice('')
     setInput('')
     setErrorMessage('')
 
@@ -216,10 +239,49 @@ export default function ChatDashboard({
     setIsLoading(true)
 
     try {
+      // B. 提取最近 6 則歷史對話作為 Context 送給後端
+      const contextHistory = messages.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }))
+
+      // C. 先呼叫後端取得回答（第二層、第三層都在後端）
+      //    注意：討論串與訊息要等確定「不是被攔截」之後才建立，避免產生無意義的聊天紀錄
+      const res = await fetch(CHAT_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: questionText,
+          history: contextHistory,
+        }),
+      })
+      if (!res.ok) {
+        const errorText = await res.text()
+        throw new Error(`API 呼叫失敗 (${res.status})：${errorText}`)
+      }
+
+      const data = await res.json()
+      if (data.error) {
+        throw new Error(data.error || '取得回答失敗')
+      }
+
+      // 相容 /api/judge 的 { status, result: {...} } 格式，以及 /api/chat 的平面回覆
+      const result = data.result && typeof data.result === 'object' ? data.result : data
+      const generatedAnswer = data.answer || result.answer || data.message || '未取得有效回覆'
+      const sources = normalizeSources(data.sources ?? result.sources)
+
+      // 後端第一層攔截（前端規則漏網時的保險）：不建立任何紀錄
+      if (data.status === 'blocked' || result.status === 'blocked') {
+        setMessages((prev) => prev.slice(0, -1)) // 移除剛剛的樂觀提問
+        setInput(questionText)
+        setFilterNotice(generatedAnswer)
+        return
+      }
+
       let currentThreadId = activeThreadId
       let isNewThread = false
 
-      // B. 如果是「新對話」（尚未有 thread_id），先在 Supabase 建立討論串
+      // D. 如果是「新對話」（尚未有 thread_id），在 Supabase 建立討論串
       if (!currentThreadId && userId) {
         const pendingTitle = '新對話'
         const { data: threadData, error: threadErr } = await supabase
@@ -250,7 +312,7 @@ export default function ChatDashboard({
         ])
       }
 
-      // C. 將使用者提問寫入 chat_messages 資料表
+      // E. 將使用者提問寫入 chat_messages 資料表
       if (currentThreadId) {
         await supabase.from('chat_messages').insert([
           {
@@ -261,35 +323,6 @@ export default function ChatDashboard({
         ])
       }
 
-      // D. 提取最近 6 則歷史對話作為 Context 送給後端
-      const contextHistory = messages.slice(-6).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }))
-      
-      // E. 呼叫 /api/chat 取得 AI 回答
-      const res = await fetch('/api/judge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: questionText,
-          history: contextHistory,
-        }),
-      })
-      if (!res.ok) {
-        const errorText = await res.text()
-        throw new Error(`API 呼叫失敗 (${res.status})：${errorText}`)
-      }
-
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || '取得回答失敗')
-      }
-
-      // 相容 /api/judge 的平面回覆，以及 { status, result: { answer, sources } } 格式
-      const result = data.result && typeof data.result === 'object' ? data.result : data
-      const generatedAnswer = data.answer || result.answer || data.message || '未取得有效回覆'
-      const sources = normalizeSources(data.sources ?? result.sources)
       const generatedTitle =
         isNewThread && typeof data.title === 'string' ? data.title.trim() : ''
 
@@ -383,8 +416,9 @@ export default function ChatDashboard({
         },
       ])
 
-      // H. 新增：新討論串的第一輪結束後，呼叫 /api/title 讓 LLM 產生對話標題
-      //    （不阻塞畫面，回答已經先顯示；若標題 API 失敗，改用問題前 15 個字當標題）
+      // H. 新討論串的第一輪結束後產生對話標題（不阻塞畫面，回答已經先顯示）
+      //    不論回答是否成功，新對話都會呼叫 /api/title 由 Gemini 整理標題（與原本行為一致）；
+      //    只有標題 API 失敗時，才退回用問題前 15 個字
       if (isNewThread && currentThreadId) {
         const titleThreadId: string = currentThreadId
         void (async () => {
@@ -417,7 +451,7 @@ export default function ChatDashboard({
             console.error('[標題] 呼叫 /api/title 發生錯誤:', titleError)
           }
 
-          // 後備方案：標題 API 失敗或回傳空字串時，用問題前 15 個字
+          // 後備方案：不產生標題、標題 API 失敗或回傳空字串時，用問題前 15 個字
           if (!newTitle) {
             newTitle = questionText.replace(/\s+/g, ' ').trim().slice(0, 15)
           }
@@ -476,6 +510,7 @@ export default function ChatDashboard({
     setActiveThreadId(null)
     setMessages([])
     setErrorMessage('')
+    setFilterNotice('')
     setInput('')
   }
 
@@ -715,12 +750,24 @@ export default function ChatDashboard({
 
         {/* 底部輸入框 */}
         <div className="p-4 bg-white border-t border-slate-200">
+          {/* 第一層過濾提示（不是聊天紀錄，只暫時顯示） */}
+          {filterNotice && (
+            <div
+              role="status"
+              className="max-w-4xl mx-auto mb-3 rounded-xl p-3 text-xs bg-amber-50 text-amber-700 border border-amber-200"
+            >
+              {filterNotice}
+            </div>
+          )}
           <div className="max-w-4xl mx-auto flex items-center gap-3">
             <div className="relative flex min-w-0 flex-1 items-center">
               <input
                 type="text"
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  setInput(e.target.value)
+                  if (filterNotice) setFilterNotice('')
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && handleSend()}
                 placeholder={
                   activeThreadId
